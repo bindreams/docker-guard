@@ -88,6 +88,11 @@ fn drops_what_it_cannot_descend_into() {
         keep.filter(json!({"Config": ["secret", {"Labels": {}, "Env": []}, 7]})),
         Some(json!({"Config": [{"Labels": {}}]}))
     );
+    // An array inside an array is cut element by element too.
+    assert_eq!(
+        keep.filter(json!({"Config": [["secret", {"Labels": {}, "Env": []}, 7]]})),
+        Some(json!({"Config": [[{"Labels": {}}]]}))
+    );
 }
 
 #[skuld::test]
