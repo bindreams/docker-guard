@@ -1,7 +1,7 @@
 //! A JSON Schema of a policy file. `jsonschema` ignores a keyword it does not know and leaves an object open unless
 //! told otherwise, so a typo or an omission would loosen a rule: the schema is read here before it is compiled.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use jsonschema::paths::Location;
 use jsonschema::{Draft, PatternOptions, PatternSyntax, ValidationError, Validator};
@@ -42,6 +42,13 @@ pub enum SchemaError {
     OpenObject { at: Location },
     #[error("`#{at}`: an array is left open: state `items`")]
     OpenArray { at: Location },
+    /// [`Schema::check`] would refuse every document that uses either.
+    #[error("`#{at}`: {second:?} differs only in case from {first:?}, written elsewhere in the schema")]
+    TwoSpellings {
+        at: Location,
+        first: String,
+        second: String,
+    },
     /// `items` says nothing about a string, so `{items: ...}` alone accepts any.
     #[error("`#{at}`: `{keyword}` restricts one kind of value only: state `type`, `const` or `enum`")]
     UntypedKeyword { at: Location, keyword: &'static str },
@@ -80,7 +87,7 @@ pub struct Schema {
     source: Value,
     validator: Validator,
     /// Every name under a `properties` or a `required`, by its [`go_fold`].
-    declared: HashMap<String, BTreeSet<String>>,
+    declared: HashMap<String, String>,
 }
 
 impl PartialEq for Schema {
@@ -122,8 +129,7 @@ impl Schema {
         match value {
             Value::Array(elements) => elements.iter().try_for_each(|element| self.check_keys(element)),
             Value::Object(entries) => entries.iter().try_for_each(|(key, value)| {
-                let spellings = self.declared.get(&go_fold(key));
-                if let Some(declared) = spellings.into_iter().flatten().find(|&declared| declared != key) {
+                if let Some(declared) = self.declared.get(&go_fold(key)).filter(|&declared| declared != key) {
                     return Err(DocumentMiss::CaseVariant {
                         key: key.clone(),
                         declared: declared.clone(),
@@ -139,7 +145,7 @@ impl Schema {
 /// What reading a schema finds.
 #[derive(Default)]
 struct Walk {
-    declared: HashMap<String, BTreeSet<String>>,
+    declared: HashMap<String, String>,
     /// The pointer of every place that was read as a schema.
     schemas: HashSet<String>,
     /// The pointer of each schema directly under a `propertyNames`: what it judges is always a string.
@@ -152,8 +158,17 @@ struct Walk {
 }
 
 impl Walk {
-    fn declare(&mut self, name: &str) {
-        self.declared.entry(go_fold(name)).or_default().insert(name.to_owned());
+    /// Takes a name the schema object at `at` writes out, and refuses a second spelling of one.
+    fn declare(&mut self, at: &Location, name: &str) -> Result<(), SchemaError> {
+        let first = self.declared.entry(go_fold(name)).or_insert_with(|| name.to_owned());
+        if first != name {
+            return Err(SchemaError::TwoSpellings {
+                at: at.clone(),
+                first: first.clone(),
+                second: name.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Reads the schema at `at` and those inside it. A keyword whose value has the wrong kind is left to
@@ -170,7 +185,7 @@ impl Walk {
                 "properties" | "$defs" => {
                     for (name, inner) in value.as_object().into_iter().flatten() {
                         if keyword == "properties" {
-                            self.declare(name);
+                            self.declare(&at, name)?;
                         }
                         self.schema(at.join(keyword.as_str()).join(name.as_str()), inner)?;
                     }
@@ -196,7 +211,7 @@ impl Walk {
                 }
                 "required" => {
                     for name in value.as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        self.declare(name);
+                        self.declare(&at, name)?;
                     }
                 }
                 "pattern" => {

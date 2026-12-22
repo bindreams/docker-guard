@@ -46,6 +46,7 @@ fn place(error: &SchemaError) -> &str {
         | OpenObject { at }
         | OpenArray { at }
         | UntypedKeyword { at, .. }
+        | TwoSpellings { at, .. }
         | UnanchoredPattern { at, .. }
         | UnsupportedPattern { at, .. }
         | Ref { at, .. }
@@ -223,6 +224,50 @@ fn typed_object_or_array_left_open() {
     // Anything.
     compiled(&json!(true));
     compiled(&json!({}));
+}
+
+#[skuld::test]
+fn two_declared_spellings_do_not_load() {
+    let object = json!({"type": "object", "additionalProperties": true});
+    for (schema, pointer, spellings) in [
+        (
+            with(object.clone(), "properties", json!({"Name": true, "name": true})),
+            "",
+            ["Name", "name"],
+        ),
+        // Wherever in the schema the two are.
+        (
+            with(
+                with(object.clone(), "properties", json!({"type": true})),
+                "$defs",
+                json!({"d": with(object.clone(), "required", json!(["Type"]))}),
+            ),
+            "",
+            ["Type", "type"],
+        ),
+        // Spellings as Go's decoder matches them.
+        (
+            with(
+                object.clone(),
+                "properties",
+                json!({"a": with(object.clone(), "required", json!(["Sysctls", "\u{17f}ysctls"]))}),
+            ),
+            "/properties/a",
+            ["Sysctls", "\u{17f}ysctls"],
+        ),
+    ] {
+        let error = refusal(&schema);
+        match &error {
+            SchemaError::TwoSpellings { first, second, .. } => assert_eq!([first, second], spellings, "{schema}"),
+            other => panic!("{schema}: {other:?}"),
+        }
+        assert_eq!(place(&error), pointer, "{schema}");
+    }
+    // One spelling, written more than once, is one name.
+    let mut twice = with(object.clone(), "properties", json!({"Name": true}));
+    twice["required"] = json!(["Name"]);
+    twice["not"] = with(object, "required", json!(["Name"]));
+    compiled(&twice);
 }
 
 #[skuld::test]
@@ -501,14 +546,6 @@ fn case_variant_of_a_required_name() {
     let schema = json!({"not": {"type": "object", "additionalProperties": true, "required": ["Privileged"]}});
     assert_case_variant(&schema, &json!({"privileged": true}), "privileged", "Privileged");
     assert_schema_miss(&schema, &json!({"Privileged": true}));
-}
-
-/// A key is refused when the schema declares another spelling of it, also if it declares this one too.
-#[skuld::test]
-fn two_declared_spellings_refuse_both() {
-    let schema = json!({"type": "object", "additionalProperties": true, "properties": {"Name": true, "name": true}});
-    assert_case_variant(&schema, &json!({"Name": 1}), "Name", "name");
-    assert_case_variant(&schema, &json!({"name": 1}), "name", "Name");
 }
 
 #[skuld::test]
