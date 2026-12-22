@@ -9,7 +9,7 @@ use yaml_serde::Value;
 
 use super::{
     BodyRule, ContainerMatcher, DockerAddr, KeepTree, ListenAddr, LoadError, LoadErrorKind, Matcher, PathTemplate,
-    Place, Policy, QueryParam, Rule, Schema, SchemaError, Segment, TextMatcher, yaml,
+    Place, Policy, QueryParam, Rule, Schema, Segment, TextMatcher, yaml,
 };
 
 impl Policy {
@@ -389,7 +389,7 @@ fn fields(value: &Value, at: &str) -> Result<KeepTree, LoadError> {
 fn schema(value: &Value, at: &str) -> Result<Schema, LoadError> {
     let document = json(value, at)?;
     Schema::compile(&document).map_err(|error| {
-        let at = follow(at, &document, pointer(&error));
+        let at = follow(at, &document, error.at().as_str());
         fault(&at, LoadErrorKind::Schema(error))
     })
 }
@@ -422,25 +422,6 @@ fn json(value: &Value, at: &str) -> Result<Json, LoadError> {
         }
         Value::Tagged(_) => return Err(fault(at, LoadErrorKind::Tagged)),
     })
-}
-
-/// The JSON pointer of the place in the schema that `error` is about.
-fn pointer(error: &SchemaError) -> &str {
-    use SchemaError::*;
-    match error {
-        NotASchema { at }
-        | UnknownKeyword { at, .. }
-        | NotBuilt { at }
-        | OpenObject { at }
-        | OpenArray { at }
-        | TwoSpellings { at, .. }
-        | UntypedKeyword { at, .. }
-        | UnanchoredPattern { at, .. }
-        | UnsupportedPattern { at, .. }
-        | Ref { at, .. }
-        | RefCycle { at, .. } => at.as_str(),
-        Validator(error) => error.instance_path().as_str(),
-    }
 }
 
 /// `at` followed by the steps `pointer` takes through `document`, written as a key path.

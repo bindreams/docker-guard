@@ -35,24 +35,14 @@ fn refusal(schema: &Value) -> SchemaError {
     }
 }
 
-/// The pointer a refusal names.
+/// The pointer a refusal of our own names.
 #[track_caller]
 fn place(error: &SchemaError) -> &str {
-    use SchemaError::*;
-    match error {
-        NotASchema { at }
-        | UnknownKeyword { at, .. }
-        | NotBuilt { at }
-        | OpenObject { at }
-        | OpenArray { at }
-        | UntypedKeyword { at, .. }
-        | TwoSpellings { at, .. }
-        | UnanchoredPattern { at, .. }
-        | UnsupportedPattern { at, .. }
-        | Ref { at, .. }
-        | RefCycle { at, .. } => at.as_str(),
-        Validator(error) => panic!("jsonschema's refusal: {error}"),
-    }
+    assert!(
+        !matches!(error, SchemaError::Validator(_)),
+        "jsonschema's refusal: {error}"
+    );
+    error.at().as_str()
 }
 
 // Loading =====

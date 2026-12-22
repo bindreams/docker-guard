@@ -76,6 +76,27 @@ pub enum SchemaError {
     Validator(#[source] Box<ValidationError<'static>>),
 }
 
+impl SchemaError {
+    /// The JSON pointer of the place in the schema that the error is about.
+    pub(super) fn at(&self) -> &Location {
+        use SchemaError::*;
+        match self {
+            NotASchema { at }
+            | UnknownKeyword { at, .. }
+            | NotBuilt { at }
+            | OpenObject { at }
+            | OpenArray { at }
+            | TwoSpellings { at, .. }
+            | UntypedKeyword { at, .. }
+            | UnanchoredPattern { at, .. }
+            | UnsupportedPattern { at, .. }
+            | Ref { at, .. }
+            | RefCycle { at, .. } => at,
+            Validator(error) => error.instance_path(),
+        }
+    }
+}
+
 /// Why a document does not satisfy a [`Schema`]. It holds none of the document's values.
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentMiss {
