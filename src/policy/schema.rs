@@ -11,22 +11,22 @@ use serde_json::Value;
 
 use crate::request::go_fold;
 
-/// The keywords that restrict one kind of value and pass every other.
-const OF_ONE_KIND: [&str; 14] = [
-    "properties",
-    "required",
-    "additionalProperties",
-    "propertyNames",
-    "items",
-    "prefixItems",
-    "minItems",
-    "maxItems",
-    "uniqueItems",
-    "minLength",
-    "maxLength",
-    "pattern",
-    "minimum",
-    "maximum",
+/// The keywords that restrict one kind of value and pass every other, each with that kind.
+const OF_ONE_KIND: [(&str, &str); 14] = [
+    ("properties", "object"),
+    ("required", "object"),
+    ("additionalProperties", "object"),
+    ("propertyNames", "object"),
+    ("items", "array"),
+    ("prefixItems", "array"),
+    ("minItems", "array"),
+    ("maxItems", "array"),
+    ("uniqueItems", "array"),
+    ("minLength", "string"),
+    ("maxLength", "string"),
+    ("pattern", "string"),
+    ("minimum", "number"),
+    ("maximum", "number"),
 ];
 
 /// Why a schema does not load. `at` is the JSON pointer of the schema object at fault.
@@ -49,9 +49,16 @@ pub enum SchemaError {
         first: String,
         second: String,
     },
-    /// `items` says nothing about a string, so `{items: ...}` alone accepts any.
-    #[error("`#{at}`: `{keyword}` restricts one kind of value only: state `type`, `const` or `enum`")]
-    UntypedKeyword { at: Location, keyword: &'static str },
+    /// `items` says nothing about a string, so `{items: ...}` alone accepts any; `maximum` beside `type: string` never
+    /// applies.
+    #[error(
+        "`#{at}`: `{keyword}` restricts one kind of value, `{kind}`: state a `type` that includes it, or `const` or `enum`"
+    )]
+    UntypedKeyword {
+        at: Location,
+        keyword: &'static str,
+        kind: &'static str,
+    },
     #[error("`#{at}`: pattern {pattern:?} is not anchored at both ends; write `^...$`")]
     UnanchoredPattern { at: Location, pattern: String },
     #[error("`#{at}`: unsupported pattern")]
@@ -150,8 +157,6 @@ struct Walk {
     declared: HashMap<String, String>,
     /// The pointer of every place that was read as a schema.
     schemas: HashSet<String>,
-    /// The pointer of each schema directly under a `propertyNames`: what it judges is always a string.
-    keys: HashSet<String>,
     /// Each `$ref`, with the pointer of the schema object that holds it.
     refs: Vec<(Location, String)>,
     /// From a schema object to those it applies to the very value it judges: through `allOf`, `anyOf`, `oneOf`,
@@ -192,13 +197,8 @@ impl Walk {
                         self.schema(at.join(keyword.as_str()).join(name.as_str()), inner)?;
                     }
                 }
-                "additionalProperties" | "items" => {
+                "additionalProperties" | "items" | "propertyNames" => {
                     self.schema(at.join(keyword.as_str()), value)?;
-                }
-                "propertyNames" => {
-                    let inner_at = at.join(keyword.as_str());
-                    self.keys.insert(inner_at.as_str().to_owned());
-                    self.schema(inner_at, value)?;
                 }
                 "prefixItems" => {
                     for (index, inner) in value.as_array().into_iter().flatten().enumerate() {
@@ -240,20 +240,24 @@ impl Walk {
             }
         }
         let has = |keyword| keywords.contains_key(keyword);
-        if !(has("type") || has("const") || has("enum") || self.keys.contains(at.as_str()))
-            && let Some(keyword) = OF_ONE_KIND.into_iter().find(|&keyword| has(keyword))
-        {
-            return Err(SchemaError::UntypedKeyword { at, keyword });
+        // Whether `type` lets a value of `kind` through. An integer is of the number kind.
+        let includes = |kind: &str| {
+            let names = |one: &Value| *one == kind || (kind == "number" && *one == "integer");
+            match keywords.get("type") {
+                Some(Value::Array(kinds)) => kinds.iter().any(names),
+                Some(one) => names(one),
+                None => false,
+            }
+        };
+        let written_out = has("const") || has("enum");
+        let unapplied = OF_ONE_KIND
+            .into_iter()
+            .find(|&(keyword, kind)| has(keyword) && !includes(kind));
+        if let Some((keyword, kind)) = unapplied.filter(|_| !written_out) {
+            return Err(SchemaError::UntypedKeyword { at, keyword, kind });
         }
         // Whether `type` lets a value of `kind` through with its contents unsaid: `const` and `enum` write them out.
-        let admits = |kind: &str| {
-            let of_kind = match keywords.get("type") {
-                Some(Value::Array(kinds)) => kinds.iter().any(|one| *one == kind),
-                Some(one) => *one == kind,
-                None => false,
-            };
-            of_kind && !has("const") && !has("enum")
-        };
+        let admits = |kind| includes(kind) && !written_out;
         if (has("properties") || has("required") || admits("object")) && !has("additionalProperties") {
             return Err(SchemaError::OpenObject { at });
         }

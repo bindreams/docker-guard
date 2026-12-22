@@ -103,7 +103,7 @@ fn unanchored_pattern() {
     let places = |pattern: &str| {
         let mut under_property = valid();
         under_property["properties"]["Image"] = json!({"type": "string", "pattern": pattern});
-        let under_names = with(valid(), "propertyNames", json!({"pattern": pattern}));
+        let under_names = with(valid(), "propertyNames", json!({"type": "string", "pattern": pattern}));
         [under_property, under_names]
     };
     for pattern in ["foo", "^foo", "foo$", "^a|b$", "(?m)^foo$", ""] {
@@ -144,32 +144,45 @@ fn open_array_by_omission() {
     compiled(&with(listed, "items", json!({"type": "string"})));
 }
 
+/// The kind a refusal of `schema` says `keyword` restricts.
+#[track_caller]
+fn assert_untyped(schema: &Value, keyword: &str, kind: &str) {
+    match refusal(schema) {
+        SchemaError::UntypedKeyword {
+            keyword: named,
+            kind: of,
+            ..
+        } => assert_eq!((named, of), (keyword, kind), "{schema}"),
+        other => panic!("{schema}: {other:?}"),
+    }
+}
+
 #[skuld::test]
-fn kind_keyword_without_a_type() {
+fn kind_keyword_without_its_type() {
     let object = json!({"type": "object", "additionalProperties": true});
     let array = json!({"type": "array", "items": true});
     let string = json!({"type": "string"});
     let number = json!({"type": "number"});
-    for (keyword, value, typed) in [
-        ("properties", json!({"a": true}), &object),
-        ("required", json!(["a"]), &object),
-        ("additionalProperties", json!(false), &object),
-        ("propertyNames", json!(false), &object),
-        ("items", json!({"enum": ["/app"]}), &array),
-        ("prefixItems", json!([true]), &array),
-        ("minItems", json!(1), &array),
-        ("maxItems", json!(1), &array),
-        ("uniqueItems", json!(true), &array),
-        ("minLength", json!(1), &string),
-        ("maxLength", json!(1), &string),
-        ("pattern", json!("^a$"), &string),
-        ("minimum", json!(0), &number),
-        ("maximum", json!(0), &number),
+    for (keyword, value, kind, typed) in [
+        ("properties", json!({"a": true}), "object", &object),
+        ("required", json!(["a"]), "object", &object),
+        ("additionalProperties", json!(false), "object", &object),
+        ("propertyNames", json!(false), "object", &object),
+        ("items", json!({"enum": ["/app"]}), "array", &array),
+        ("prefixItems", json!([true]), "array", &array),
+        ("minItems", json!(1), "array", &array),
+        ("maxItems", json!(1), "array", &array),
+        ("uniqueItems", json!(true), "array", &array),
+        ("minLength", json!(1), "string", &string),
+        ("maxLength", json!(1), "string", &string),
+        ("pattern", json!("^a$"), "string", &string),
+        ("minimum", json!(0), "number", &number),
+        ("maximum", json!(1024), "number", &number),
     ] {
-        let alone = with(json!({}), keyword, value.clone());
-        match refusal(&alone) {
-            SchemaError::UntypedKeyword { keyword: named, .. } => assert_eq!(named, keyword),
-            other => panic!("{alone}: {other:?}"),
+        // No `type`, or one under which the keyword never applies.
+        let other = if kind == "string" { &number } else { &string };
+        for schema in [json!({}), other.clone()] {
+            assert_untyped(&with(schema, keyword, value.clone()), keyword, kind);
         }
         compiled(&with(typed.clone(), keyword, value));
     }
@@ -177,20 +190,49 @@ fn kind_keyword_without_a_type() {
     compiled(&json!({"enum": ["a"], "pattern": "^a$"}));
 }
 
-/// A key is always a string, so the schema directly under `propertyNames` needs no `type`. No other one is exempt.
 #[skuld::test]
-fn only_a_key_schema_needs_no_type() {
-    let keys = json!({"pattern": "^a$", "maxLength": 1});
+fn a_type_includes_every_restricted_kind() {
+    compiled(&json!({"type": ["array", "string"], "items": true, "maxLength": 1}));
+    compiled(&json!({"type": "integer", "maximum": 1}));
+    compiled(&json!({"type": ["null", "integer"], "minimum": 1}));
+    assert_untyped(
+        &json!({"type": "string", "maxLength": 1, "maximum": 1024}),
+        "maximum",
+        "number",
+    );
+    assert_untyped(&json!({"type": ["null", "string"], "items": true}), "items", "array");
+}
+
+/// A `$ref` can apply the schema under `propertyNames` to any value, so it states its `type` like any other.
+#[skuld::test]
+fn a_key_schema_states_its_type() {
     let object = json!({"type": "object", "additionalProperties": true});
-    compiled(&with(object.clone(), "propertyNames", keys.clone()));
+    let applied_to_a_value = with(
+        with(object.clone(), "propertyNames", json!({"pattern": "^a$"})),
+        "properties",
+        json!({"v": {"$ref": "#/propertyNames"}}),
+    );
     for (schema, pointer) in [
+        (applied_to_a_value, "/propertyNames"),
         (
-            with(object.clone(), "propertyNames", json!({"not": keys})),
-            "/propertyNames/not",
+            with(object.clone(), "propertyNames", json!({"pattern": "^a$"})),
+            "/propertyNames",
         ),
         (
-            with(object, "properties", json!({"propertyNames": keys})),
-            "/properties/propertyNames",
+            with(object.clone(), "propertyNames", json!({"maximum": 3})),
+            "/propertyNames",
+        ),
+        (
+            with(object.clone(), "propertyNames", json!({"type": "string", "maximum": 3})),
+            "/propertyNames",
+        ),
+        (
+            with(
+                object.clone(),
+                "propertyNames",
+                json!({"type": "string", "not": {"pattern": "^a$"}}),
+            ),
+            "/propertyNames/not",
         ),
     ] {
         let error = refusal(&schema);
@@ -200,6 +242,11 @@ fn only_a_key_schema_needs_no_type() {
         );
         assert_eq!(place(&error), pointer, "{schema}");
     }
+    compiled(&with(
+        object,
+        "propertyNames",
+        json!({"type": "string", "pattern": "^a$"}),
+    ));
 }
 
 #[skuld::test]
