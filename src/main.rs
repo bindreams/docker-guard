@@ -1,11 +1,11 @@
 //! The `docker-guard` command.
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
 use docker_guard::policy::{LoadError, Policy};
+use docker_guard::with_causes;
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -64,16 +64,4 @@ fn load(file: &Path) -> Result<Policy, CommandError> {
         file: file.to_owned(),
         source: Box::new(source),
     })
-}
-
-/// An error's message and those beneath it, on one line.
-fn with_causes(error: &dyn std::error::Error) -> String {
-    let mut text = error.to_string();
-    let mut cause = error.source();
-    while let Some(error) = cause {
-        // Writing to a `String` cannot fail.
-        let _ = write!(text, ": {error}");
-        cause = error.source();
-    }
-    text
 }

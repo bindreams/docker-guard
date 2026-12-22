@@ -1,7 +1,12 @@
 //! A proxy in front of the Docker socket that lets a client make exactly the requests its policy file lists.
 
+mod causes;
+pub mod docker;
+pub mod engine;
 pub mod policy;
 pub mod request;
+
+pub use causes::with_causes;
 
 #[cfg(test)]
 fn main() {

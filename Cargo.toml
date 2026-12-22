@@ -28,9 +28,15 @@ name = "process"
 path = "tests/process.rs"
 harness = false
 
+[[test]]
+name = "engine"
+path = "tests/engine.rs"
+harness = false
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-# Only for the `http` types it re-exports.
+http-body-util = "0.1"
+# Only for the `http` and `http-body` types it re-exports.
 hyper = "1"
 jsonschema = { version = "0.67", default-features = false }
 percent-encoding = "2.3"
@@ -40,7 +46,9 @@ serde = "1"
 # `float_roundtrip`: a float is read as Go reads it, as the nearest 64-bit float.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
+tokio = { version = "1", features = ["time"] }
 yaml_serde = "0.10"
 
 [dev-dependencies]
 skuld = { version = "0.7", features = ["tokio"] }
+tokio = { version = "1", features = ["macros", "rt", "sync", "test-util"] }
