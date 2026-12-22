@@ -317,74 +317,84 @@ fn keep_does_not_depend_on_the_chunks() {
     }
 }
 
+/// Docker sends the head of `/events` and of a container's `wait` long before the first document, and a client may act
+/// on it: it starts the container it waits for.
 #[skuld::test]
-fn keep_bad_first_document() {
-    let failed = |chunk: &str| {
-        let mut client = passed(whole(200, &[("Api-Version", "1.56")], &[chunk]), id());
-        assert_eq!(client.status(), 502, "{chunk}");
-        let (message, failure) = client.failed();
-        assert!(message.starts_with("docker proxy: "), "{message}");
-        failure
-    };
-    assert!(is_not_json(&failed("OK")));
-    assert!(matches!(failed("\"OK\""), ReplyFailure::NothingKept));
-    assert!(is_not_json(&failed("{\"a\":")));
+fn keep_sends_the_head_before_a_document() {
+    let (reply, mut feed) = open(200, &[("Api-Version", "1.56")]);
+    let mut client = passed(reply, id());
+    assert_eq!(client.status(), 200);
+    assert_eq!(client.header("api-version"), Some("1.56"));
+    client.assert_waiting();
+    send(&mut feed, FIRST);
+    assert_eq!(client.document(), json!({"Id": "a"}));
+    drop(feed);
+    client.assert_ends();
 }
 
 #[skuld::test]
-fn keep_body_failure_before_the_first_document() {
-    for status in [200, 500] {
-        let (reply, mut feed) = open(status, &[]);
-        send(&mut feed, "{\"Id\":");
-        feed.abort(gone());
-        let mut client = passed(reply, id());
-        assert_eq!(client.status(), 502);
-        let (message, failure) = client.failed();
-        assert!(message.contains("/gone.sock"), "{message}");
-        assert!(matches!(failure, ReplyFailure::Body(_)));
-    }
+fn keep_body_failure_in_an_error_reply() {
+    let (reply, mut feed) = open(500, &[]);
+    send(&mut feed, "{\"message\":");
+    feed.abort(gone());
+    let mut client = passed(reply, id());
+    assert_eq!(client.status(), 502);
+    let (message, failure) = client.failed();
+    assert!(message.contains("/gone.sock"), "{message}");
+    assert!(matches!(failure, ReplyFailure::Body(_)));
 }
 
 #[skuld::test]
-fn keep_bad_later_document() {
-    let cut = |bad: &str| {
+fn keep_bad_document() {
+    let cut = |before: Option<&'static str>, bad: &str| {
         let (reply, mut feed) = open(200, &[]);
-        send(&mut feed, FIRST);
+        if let Some(before) = before {
+            send(&mut feed, before);
+        }
         send(&mut feed, bad.to_owned());
         let mut client = passed(reply, id());
-        assert_eq!(client.document(), json!({"Id": "a"}));
+        assert_eq!(client.status(), 200);
+        if before.is_some() {
+            assert_eq!(client.document(), json!({"Id": "a"}));
+        }
         // The body is still open: a bad document does not wait for more bytes.
         let failure = client.cut();
         drop(feed);
         failure
     };
-    assert!(is_not_json(&cut("OK")));
-    assert!(matches!(cut("1"), ReplyFailure::NothingKept));
-    assert!(is_too_large(&cut(&sized(LIMIT + 1))));
-    // One that is over the limit before it is complete.
-    assert!(is_too_large(&cut(&sized(LIMIT + 2)[..LIMIT + 1])));
+    for before in [None, Some(FIRST)] {
+        assert!(is_not_json(&cut(before, "OK")));
+        assert!(matches!(cut(before, "\"OK\""), ReplyFailure::NothingKept));
+        assert!(is_too_large(&cut(before, &sized(LIMIT + 1))));
+        // One that is over the limit before it is complete.
+        assert!(is_too_large(&cut(before, &sized(LIMIT + 2)[..LIMIT + 1])));
+    }
+    // A number is whole when something follows it.
+    assert!(matches!(cut(Some(FIRST), "1 "), ReplyFailure::NothingKept));
 }
 
 #[skuld::test]
-fn keep_later_document_that_breaks_off() {
-    let mut ended = passed(whole(200, &[], &[FIRST, "{\"Id\":"]), id());
-    assert_eq!(ended.document(), json!({"Id": "a"}));
-    assert!(is_not_json(&ended.cut()));
+fn keep_document_that_breaks_off() {
+    for before in ["", FIRST] {
+        let part = format!("{before}{{\"Id\":");
+        let cut = |reply| {
+            let mut client = passed(reply, id());
+            if !before.is_empty() {
+                assert_eq!(client.document(), json!({"Id": "a"}));
+            }
+            client.cut()
+        };
+        assert!(is_not_json(&cut(whole(200, &[], &[&part]))));
 
-    let (reply, mut feed) = open(200, &[]);
-    send(&mut feed, format!("{FIRST}{{\"Id\":"));
-    feed.abort(gone());
-    let mut broken = passed(reply, id());
-    assert_eq!(broken.document(), json!({"Id": "a"}));
-    assert!(matches!(broken.cut(), ReplyFailure::Body(_)));
+        let (reply, mut feed) = open(200, &[]);
+        send(&mut feed, part);
+        feed.abort(gone());
+        assert!(matches!(cut(reply), ReplyFailure::Body(_)));
+    }
 }
 
 #[skuld::test]
 fn keep_limit_is_per_document() {
-    let mut over = passed(whole(200, &[], &[&sized(LIMIT + 1)]), id());
-    assert_eq!(over.status(), 502);
-    assert!(is_too_large(&over.failed().1));
-
     // Whitespace around a document is not part of it.
     let exact = format!("\n{}\n", sized(LIMIT));
     let (front, back) = exact.split_at(LIMIT / 2);

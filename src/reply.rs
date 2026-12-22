@@ -44,7 +44,7 @@ pub type CutReport = Box<dyn FnOnce(ReplyFailure) + Send + Sync>;
 /// A reply to a client.
 pub struct ClientReply {
     pub response: Response<ClientBody>,
-    /// What is wrong with Docker's reply, if that is known before the head is sent.
+    /// What is wrong with an error reply of Docker's under a `keep`, which is read before its head is sent.
     pub failure: Option<ReplyFailure>,
 }
 
@@ -88,8 +88,8 @@ pub fn error(status: StatusCode, reason: &str) -> Response<ClientBody> {
 
 /// Turns Docker's reply into the client's, cut to `keep` if there is one.
 ///
-/// With a `keep`, completes when the first document is there, or the end of a body without one: a reply that is bad
-/// from its start becomes a 502. A failure after that ends the body with an error and goes to `on_cut`.
+/// Completes at once, but for an error reply under a `keep`: that is read first and becomes its message. A 2xx reply
+/// that turns out bad ends its body with an error, and the failure goes to `on_cut`.
 pub async fn pass(reply: Response<ReplyBody>, keep: Option<Arc<KeepTree>>, on_cut: CutReport) -> ClientReply {
     let (mut head, body) = reply.into_parts();
     for name in CONNECTION_HEADERS {
@@ -106,11 +106,21 @@ pub async fn pass(reply: Response<ReplyBody>, keep: Option<Arc<KeepTree>>, on_cu
 
     head.headers.remove(CONTENT_LENGTH);
     let mut documents = Documents::new(body);
+    if head.status.is_success() {
+        let body = Reduced {
+            documents,
+            keep,
+            on_cut: Some(on_cut),
+        };
+        return ClientReply {
+            response: respond(head, body.boxed()),
+            failure: None,
+        };
+    }
     let first = poll_fn(|context| documents.poll_next(context)).await;
     let reduced = match first {
-        // A `HEAD`, a 204, a 304.
+        // A `HEAD`, a 304.
         None => Ok(Empty::new().map_err(|never| match never {}).boxed()),
-        Some(first) if head.status.is_success() => reduce_success(first, documents, keep, on_cut),
         Some(first) => {
             head.headers.insert(CONTENT_TYPE, JSON);
             reduce_error(head.status, first)
@@ -132,22 +142,6 @@ pub async fn pass(reply: Response<ReplyBody>, keep: Option<Arc<KeepTree>>, on_cu
             }
         }
     }
-}
-
-/// `first` is what `documents` gave first.
-fn reduce_success(
-    first: Result<Value, ReplyFailure>,
-    documents: Documents,
-    keep: Arc<KeepTree>,
-    on_cut: CutReport,
-) -> Result<ClientBody, ReplyFailure> {
-    let body = Reduced {
-        first: Some(reduce(&keep, first?)?),
-        documents,
-        keep,
-        on_cut: Some(on_cut),
-    };
-    Ok(body.boxed())
 }
 
 /// The body of an error reply cut to its message.
@@ -280,9 +274,8 @@ impl Documents {
     }
 }
 
-/// The body of a reply under a `keep`.
+/// The body of a 2xx reply under a `keep`.
 struct Reduced {
-    first: Option<Bytes>,
     documents: Documents,
     keep: Arc<KeepTree>,
     on_cut: Option<CutReport>,
@@ -296,9 +289,6 @@ impl Body for Reduced {
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, ReplyError>>> {
-        if let Some(first) = self.first.take() {
-            return Poll::Ready(Some(Ok(Frame::data(first))));
-        }
         let Some(document) = ready!(self.documents.poll_next(context)) else {
             return Poll::Ready(None);
         };
