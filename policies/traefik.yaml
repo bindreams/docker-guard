@@ -12,6 +12,8 @@ allow:
     path: /containers/json
     query:
       all: "1"
+    reply:
+      keep: { Id: true }           # an entry also has the container's command line
   - method: GET
     path: /containers/{id}/json
     params:

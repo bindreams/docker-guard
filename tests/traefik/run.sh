@@ -153,14 +153,21 @@ if ! ask_log "$before_marker | map(select(events)) | length == 1"; then
     fail "guard's log has not exactly one request for /events before the marker"
 fi
 
-# 5. An inspect through the proxy has the labels and no environment.
+# 5. An inspect through the proxy has the labels and no environment, and neither it nor the list has a command line.
 inspect="$(client curl --silent --fail "http://guard:2375/containers/$project-early/json")"
 if ! client jq --exit-status \
     '.Config.Labels["traefik.enable"] == "true" and ([.. | objects | has("Env")] | any | not)' <<<"$inspect"; then
     fail "the inspect has no labels, or has an Env"
 fi
 if [[ "$inspect" == *"$SECRET"* ]]; then
-    fail "the inspect holds the secret of the container's environment"
+    fail "the inspect holds the secret of the container's environment and command line"
+fi
+list="$(client curl --silent --fail "http://guard:2375/containers/json?all=1")"
+if ! client jq --exit-status --argjson inspect "$inspect" 'any(.[]; .Id == $inspect.Id)' <<<"$list"; then
+    fail "the list has no entry for early"
+fi
+if [[ "$list" == *"$SECRET"* ]]; then
+    fail "the list holds the secret of the container's command line"
 fi
 
 # 6. Nothing was refused and nothing failed.

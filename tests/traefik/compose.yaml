@@ -60,6 +60,8 @@ services:
   early:
     <<: *whoami
     container_name: docker-guard-traefik-test-early
+    # A secret in the command line too: the list and an inspect both have it.
+    command: [--name, "${SECRET:?}"]
     labels:
       traefik.enable: "true"
       traefik.expose: "true"

@@ -136,6 +136,20 @@ async fn the_shipped_traefik_policy_cuts_an_inspect() {
     assert_eq!(forward.keep.unwrap().filter(inspect), Some(kept));
 }
 
+/// A list entry has the container's command line, which can hold a secret. Traefik reads the ID and inspects each.
+#[skuld::test]
+async fn the_shipped_traefik_policy_cuts_the_list() {
+    let forward = decision(&traefik_policy(), &FakeDocker::new([]), &get("/containers/json?all=1"))
+        .await
+        .unwrap();
+    let list = json!([
+        {"Id": "4fa6", "Names": ["/web"], "Command": "web --token=secret", "Mounts": [{"Source": "/srv/secrets"}]},
+        {"Id": "77e1", "Names": ["/db"], "Command": "db --password=secret", "Mounts": []},
+    ]);
+    let kept = json!([{"Id": "4fa6"}, {"Id": "77e1"}]);
+    assert_eq!(forward.keep.unwrap().filter(list), Some(kept));
+}
+
 async fn refusal(policy: &Policy, docker: &FakeDocker, request: &ClientRequest) -> Refusal {
     decision(policy, docker, request).await.err().unwrap()
 }
