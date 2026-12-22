@@ -59,6 +59,22 @@ async fn content_length_is_passed_on() {
     assert_eq!(reply.body, "{}");
 }
 
+/// A client may act on the head: it starts the container whose `wait` it has called.
+#[skuld::test]
+async fn kept_reply_sends_its_head_first() {
+    let (stream, feed, _dropped) = Answer::open(200, vec![]);
+    let proxy = Proxy::start(TRAEFIK, FakeDocker::new([(Method::GET, "/containers/x/json", stream)]));
+    let mut client = proxy.send(INSPECT).await;
+    read_past(&mut client, "\r\n\r\n").await;
+    feed.send(Ok(r#"{"Id":"a"}"#.into())).unwrap();
+    read_past(&mut client, "{\"Id\":\"a\"}\n").await;
+
+    // A bad document that arrives with the head does not take the head with it.
+    let docker = FakeDocker::new([(Method::GET, "/containers/x/json", answer(200, vec![], "oops"))]);
+    let reply = Proxy::start(TRAEFIK, docker).ask(INSPECT).await;
+    assert_eq!((reply.status, reply.body.as_str(), reply.whole), (200, "", false));
+}
+
 /// The good document and the bad one arrive together, so both are there before anything is sent to the client.
 #[skuld::test]
 async fn cut_reply_keeps_what_came_before() {
