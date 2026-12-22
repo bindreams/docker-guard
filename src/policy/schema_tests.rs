@@ -45,6 +45,7 @@ fn place(error: &SchemaError) -> &str {
         | NotBuilt { at }
         | OpenObject { at }
         | OpenArray { at }
+        | UntypedKeyword { at, .. }
         | UnanchoredPattern { at, .. }
         | UnsupportedPattern { at, .. }
         | Ref { at, .. }
@@ -78,7 +79,7 @@ fn unknown_keyword() {
 
 #[skuld::test]
 fn the_pointer_escapes_names() {
-    let schema = json!({"additionalProperties": true, "properties": {"a/b~c": {"nope": 1}}});
+    let schema = json!({"type": "object", "additionalProperties": true, "properties": {"a/b~c": {"nope": 1}}});
     assert_eq!(place(&refusal(&schema)), "/properties/a~1b~0c");
 }
 
@@ -98,7 +99,7 @@ fn open_object_by_omission() {
 fn unanchored_pattern() {
     let places = |pattern: &str| {
         let mut under_property = valid();
-        under_property["properties"]["Image"] = json!({"pattern": pattern});
+        under_property["properties"]["Image"] = json!({"type": "string", "pattern": pattern});
         let under_names = with(valid(), "propertyNames", json!({"pattern": pattern}));
         [under_property, under_names]
     };
@@ -121,7 +122,7 @@ fn unanchored_pattern() {
 #[skuld::test]
 fn unsupported_regex() {
     for pattern in ["^(?=a)a$", r"^(a)\1$"] {
-        let error = refusal(&json!({"pattern": pattern}));
+        let error = refusal(&json!({"type": "string", "pattern": pattern}));
         assert!(
             matches!(error, SchemaError::UnsupportedPattern { .. }),
             "{pattern}: {error:?}"
@@ -131,11 +132,69 @@ fn unsupported_regex() {
 
 #[skuld::test]
 fn open_array_by_omission() {
-    let listed = json!({"prefixItems": [{"const": "a"}]});
+    let listed = json!({"type": "array", "prefixItems": [{"const": "a"}]});
     let error = refusal(&listed);
     assert!(matches!(error, SchemaError::OpenArray { .. }), "{error:?}");
     compiled(&with(listed.clone(), "items", json!(false)));
     compiled(&with(listed, "items", json!({"type": "string"})));
+}
+
+#[skuld::test]
+fn kind_keyword_without_a_type() {
+    let object = json!({"type": "object", "additionalProperties": true});
+    let array = json!({"type": "array", "items": true});
+    let string = json!({"type": "string"});
+    let number = json!({"type": "number"});
+    for (keyword, value, typed) in [
+        ("properties", json!({"a": true}), &object),
+        ("required", json!(["a"]), &object),
+        ("additionalProperties", json!(false), &object),
+        ("propertyNames", json!(false), &object),
+        ("items", json!({"enum": ["/app"]}), &array),
+        ("prefixItems", json!([true]), &array),
+        ("minItems", json!(1), &array),
+        ("maxItems", json!(1), &array),
+        ("uniqueItems", json!(true), &array),
+        ("minLength", json!(1), &string),
+        ("maxLength", json!(1), &string),
+        ("pattern", json!("^a$"), &string),
+        ("minimum", json!(0), &number),
+        ("maximum", json!(0), &number),
+    ] {
+        let alone = with(json!({}), keyword, value.clone());
+        match refusal(&alone) {
+            SchemaError::UntypedKeyword { keyword: named, .. } => assert_eq!(named, keyword),
+            other => panic!("{alone}: {other:?}"),
+        }
+        compiled(&with(typed.clone(), keyword, value));
+    }
+    compiled(&json!({"const": "a", "minLength": 1}));
+    compiled(&json!({"enum": ["a"], "pattern": "^a$"}));
+}
+
+/// A key is always a string, so the schema directly under `propertyNames` needs no `type`. No other one is exempt.
+#[skuld::test]
+fn only_a_key_schema_needs_no_type() {
+    let keys = json!({"pattern": "^a$", "maxLength": 1});
+    let object = json!({"type": "object", "additionalProperties": true});
+    compiled(&with(object.clone(), "propertyNames", keys.clone()));
+    for (schema, pointer) in [
+        (
+            with(object.clone(), "propertyNames", json!({"not": keys})),
+            "/propertyNames/not",
+        ),
+        (
+            with(object, "properties", json!({"propertyNames": keys})),
+            "/properties/propertyNames",
+        ),
+    ] {
+        let error = refusal(&schema);
+        assert!(
+            matches!(error, SchemaError::UntypedKeyword { .. }),
+            "{schema}: {error:?}"
+        );
+        assert_eq!(place(&error), pointer, "{schema}");
+    }
 }
 
 #[skuld::test]
@@ -151,6 +210,7 @@ fn remote_ref() {
 #[skuld::test]
 fn ref_to_a_place_that_is_not_a_schema() {
     let document = json!({
+        "type": "object",
         "additionalProperties": true,
         "properties": {
             "a": {"const": {"properties": {}, "nope": 1}, "enum": [{"nope": 1}]},
@@ -232,8 +292,8 @@ fn const_is_data() {
 #[skuld::test]
 fn not_a_schema() {
     for schema in [
-        json!({"additionalProperties": true, "properties": {"a": 3}}),
-        json!({"items": [true]}),
+        json!({"type": "object", "additionalProperties": true, "properties": {"a": 3}}),
+        json!({"type": "array", "items": [true]}),
     ] {
         let error = refusal(&schema);
         assert!(matches!(error, SchemaError::NotASchema { .. }), "{schema}: {error:?}");
@@ -249,24 +309,33 @@ fn every_position_is_walked() {
         ("", |s| s),
         (
             "/properties/p",
-            |s| json!({"additionalProperties": true, "properties": {"p": s}}),
+            |s| json!({"type": "object", "additionalProperties": true, "properties": {"p": s}}),
         ),
         ("/$defs/d", |s| json!({"$defs": {"d": s}})),
-        ("/additionalProperties", |s| json!({"additionalProperties": s})),
-        ("/propertyNames", |s| json!({"propertyNames": s})),
-        ("/items", |s| json!({"items": s})),
+        (
+            "/additionalProperties",
+            |s| json!({"type": "object", "additionalProperties": s}),
+        ),
+        (
+            "/propertyNames",
+            |s| json!({"type": "object", "additionalProperties": true, "propertyNames": s}),
+        ),
+        ("/items", |s| json!({"type": "array", "items": s})),
         ("/not", |s| json!({"not": s})),
-        ("/prefixItems/0", |s| json!({"prefixItems": [s], "items": false})),
+        (
+            "/prefixItems/0",
+            |s| json!({"type": "array", "prefixItems": [s], "items": false}),
+        ),
         ("/allOf/0", |s| json!({"allOf": [s]})),
         ("/anyOf/0", |s| json!({"anyOf": [s]})),
         ("/oneOf/0", |s| json!({"oneOf": [s]})),
     ];
     let faults = [
         json!({"nope": 1}),
-        json!({"properties": {"a": true}}),
-        json!({"prefixItems": [true]}),
+        json!({"type": "object", "properties": {"a": true}}),
+        json!({"type": "array", "prefixItems": [true]}),
         json!({"$ref": "https://example.com/s"}),
-        json!({"pattern": "a"}),
+        json!({"type": "string", "pattern": "a"}),
     ];
     for (pointer, position) in positions {
         compiled(&position(json!(true)));
@@ -310,10 +379,10 @@ fn validator_errors() {
         json!({"$ref": "#/$defs/missing"}),
         json!({"$ref": "#name"}),
         json!({"type": 5}),
-        json!({"minLength": -1}),
+        json!({"type": "string", "minLength": -1}),
         // A keyword with a value of the wrong kind is `jsonschema`'s to refuse.
         json!({"$ref": 5}),
-        json!({"pattern": 5}),
+        json!({"type": "string", "pattern": 5}),
         json!({"allOf": {}}),
         json!({"$defs": 5}),
         with(valid(), "required", json!("Image")),
@@ -374,7 +443,11 @@ fn case_variant() {
     let declares = with(
         open,
         "$defs",
-        json!({"d": {"additionalProperties": true, "properties": {"Privileged": false, "Sysctls": true}}}),
+        json!({"d": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {"Privileged": false, "Sysctls": true},
+        }}),
     );
     assert_case_variant(&declares, &document, "privileged", "Privileged");
     assert_case_variant(
@@ -395,7 +468,7 @@ fn case_variant() {
 /// A name under `required` is declared too: `not: {required: [..]}` would let another spelling through.
 #[skuld::test]
 fn case_variant_of_a_required_name() {
-    let schema = json!({"not": {"additionalProperties": true, "required": ["Privileged"]}});
+    let schema = json!({"not": {"type": "object", "additionalProperties": true, "required": ["Privileged"]}});
     assert_case_variant(&schema, &json!({"privileged": true}), "privileged", "Privileged");
     assert_schema_miss(&schema, &json!({"Privileged": true}));
 }
@@ -403,7 +476,7 @@ fn case_variant_of_a_required_name() {
 /// A key is refused when the schema declares another spelling of it, also if it declares this one too.
 #[skuld::test]
 fn two_declared_spellings_refuse_both() {
-    let schema = json!({"additionalProperties": true, "properties": {"Name": true, "name": true}});
+    let schema = json!({"type": "object", "additionalProperties": true, "properties": {"Name": true, "name": true}});
     assert_case_variant(&schema, &json!({"Name": 1}), "Name", "name");
     assert_case_variant(&schema, &json!({"name": 1}), "name", "Name");
 }
@@ -417,7 +490,11 @@ fn declared_spelling_passes() {
 
 #[skuld::test]
 fn a_miss_shows_no_value() {
-    let schema = json!({"additionalProperties": false, "properties": {"Env": {"items": {"pattern": "^A=.*$"}}}});
+    let schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {"Env": {"type": "array", "items": {"type": "string", "pattern": "^A=.*$"}}},
+    });
     let miss = compiled(&schema)
         .check(&json!({"Env": ["SECRET=hunter2"]}))
         .expect_err("a miss");
@@ -431,7 +508,7 @@ fn a_miss_shows_no_value() {
 /// Unicode digits are the `regex` crate's reading of `\d`; ECMA 262 means `0` to `9`.
 #[skuld::test]
 fn pattern_uses_the_regex_crate() {
-    let schema = json!({"pattern": r"^\d+$"});
+    let schema = json!({"type": "string", "pattern": r"^\d+$"});
     assert_passes(&schema, &json!("\u{663}"));
     assert_schema_miss(&schema, &json!("a"));
 }
@@ -440,7 +517,11 @@ fn pattern_uses_the_regex_crate() {
 fn large_integers_are_compared_exactly() {
     let max = json!(18446744073709551615_u64);
     let below = json!(18446744073709551614_u64);
-    for schema in [json!({"const": max}), json!({"enum": [max]}), json!({"minimum": max})] {
+    for schema in [
+        json!({"const": max}),
+        json!({"enum": [max]}),
+        json!({"type": "integer", "minimum": max}),
+    ] {
         assert_passes(&schema, &max);
         assert_schema_miss(&schema, &below);
     }
@@ -450,12 +531,15 @@ fn large_integers_are_compared_exactly() {
     let exact = json!(9007199254740992_u64);
     let after = json!(9007199254740993_u64);
     for schema in [
-        json!({"maximum": exact}),
+        json!({"type": "integer", "maximum": exact}),
         json!({"const": exact}),
-        json!({"maximum": 9007199254740992.0}),
+        json!({"type": "number", "maximum": 9007199254740992.0}),
     ] {
         assert_passes(&schema, &exact);
         assert_schema_miss(&schema, &after);
     }
-    assert_passes(&json!({"uniqueItems": true}), &json!([exact, after]));
+    assert_passes(
+        &json!({"type": "array", "items": true, "uniqueItems": true}),
+        &json!([exact, after]),
+    );
 }

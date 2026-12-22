@@ -11,6 +11,24 @@ use serde_json::Value;
 
 use crate::request::go_fold;
 
+/// The keywords that restrict one kind of value and pass every other.
+const OF_ONE_KIND: [&str; 14] = [
+    "properties",
+    "required",
+    "additionalProperties",
+    "propertyNames",
+    "items",
+    "prefixItems",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "minimum",
+    "maximum",
+];
+
 /// Why a schema does not load. `at` is the JSON pointer of the schema object at fault.
 #[derive(Debug, thiserror::Error)]
 pub enum SchemaError {
@@ -24,6 +42,9 @@ pub enum SchemaError {
     OpenObject { at: Location },
     #[error("`#{at}`: `prefixItems` without `items`")]
     OpenArray { at: Location },
+    /// `items` says nothing about a string, so `{items: ...}` alone accepts any.
+    #[error("`#{at}`: `{keyword}` restricts one kind of value only: state `type`, `const` or `enum`")]
+    UntypedKeyword { at: Location, keyword: &'static str },
     #[error("`#{at}`: pattern {pattern:?} is not anchored at both ends; write `^...$`")]
     UnanchoredPattern { at: Location, pattern: String },
     #[error("`#{at}`: unsupported pattern")]
@@ -121,6 +142,8 @@ struct Walk {
     declared: HashMap<String, BTreeSet<String>>,
     /// The pointer of every place that was read as a schema.
     schemas: HashSet<String>,
+    /// The pointer of each schema directly under a `propertyNames`: what it judges is always a string.
+    keys: HashSet<String>,
     /// Each `$ref`, with the pointer of the schema object that holds it.
     refs: Vec<(Location, String)>,
     /// From a schema object to those it applies to the very value it judges: through `allOf`, `anyOf`, `oneOf`,
@@ -152,8 +175,13 @@ impl Walk {
                         self.schema(at.join(keyword.as_str()).join(name.as_str()), inner)?;
                     }
                 }
-                "additionalProperties" | "propertyNames" | "items" => {
+                "additionalProperties" | "items" => {
                     self.schema(at.join(keyword.as_str()), value)?;
+                }
+                "propertyNames" => {
+                    let inner_at = at.join(keyword.as_str());
+                    self.keys.insert(inner_at.as_str().to_owned());
+                    self.schema(inner_at, value)?;
                 }
                 "prefixItems" => {
                     for (index, inner) in value.as_array().into_iter().flatten().enumerate() {
@@ -195,6 +223,11 @@ impl Walk {
             }
         }
         let has = |keyword| keywords.contains_key(keyword);
+        if !(has("type") || has("const") || has("enum") || self.keys.contains(at.as_str()))
+            && let Some(keyword) = OF_ONE_KIND.into_iter().find(|&keyword| has(keyword))
+        {
+            return Err(SchemaError::UntypedKeyword { at, keyword });
+        }
         if (has("properties") || has("required")) && !has("additionalProperties") {
             return Err(SchemaError::OpenObject { at });
         }
