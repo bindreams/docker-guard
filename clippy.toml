@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "tokio::time::advance", allow-invalid = true, reason = "it returns before the tasks woken by earlier timers have run; await `tokio::time::sleep` on the paused clock instead" },
+]

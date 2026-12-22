@@ -1,0 +1,26 @@
+[package]
+name = "docker-guard"
+version = "0.1.0"
+edition = "2024"
+description = "A proxy in front of the Docker socket that lets a client make exactly the requests its policy file lists"
+license = "AGPL-3.0-only"
+
+# A `cargo doc` fails on these in the docs it builds.
+[lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "deny"
+bare_urls = "deny"
+invalid_codeblock_attributes = "deny"
+invalid_html_tags = "deny"
+invalid_rust_codeblocks = "deny"
+redundant_explicit_links = "deny"
+
+[lib]
+harness = false
+
+[dependencies]
+percent-encoding = "2.3"
+thiserror = "2"
+
+[dev-dependencies]
+skuld = { version = "0.7", features = ["tokio"] }

@@ -1,0 +1,76 @@
+exclude = "^target/"
+default_install_hook_types = ["pre-commit"]
+
+# Local hooks ==========================================================================================================
+
+[[repos]]
+repo = "local"
+
+[[repos.hooks]]
+id = "no-std-test"
+name = "no stray #[test] attribute"
+# Every test is registered with the skuld harness via `#[skuld::test]`. A bare `#[test]` is invisible to
+# skuld's runner and would silently not run.
+entry = '^\s*#\[test\]'
+language = "pygrep"
+types = ["rust"]
+# `_tests.rs` files and `tests/` are test sites, where the compiler reports a test the harness does not see.
+exclude = '(_tests\.rs|(^|/)tests/)'
+
+[[repos.hooks]]
+id = "no-cargo-in-tests"
+name = "no runtime cargo invocations in test code"
+# Test code locates prebuilt binaries (CARGO_BIN_EXE_*): a concurrent `cargo build` deletes and recreates
+# `target/<profile>/<bin>`, racing sibling tests' spawns.
+entry = 'Command::new\("cargo"\)'
+language = "pygrep"
+types = ["rust"]
+files = '(^|/)tests/|_tests\.rs$'
+
+[[repos.hooks]]
+id = "cargo-fmt"
+name = "cargo fmt"
+entry = "cargo fmt"
+language = "system"
+types = ["rust"]
+pass_filenames = false
+
+[[repos.hooks]]
+id = "cargo-clippy"
+name = "cargo clippy"
+entry = "cargo clippy --all-targets --locked -- -D warnings"
+language = "system"
+types = ["rust"]
+pass_filenames = false
+
+# Manual stage: run by `prek run --stage manual --all-files cargo-doc`, not by a commit.
+
+[[repos.hooks]]
+id = "cargo-doc"
+name = "cargo doc"
+# Private items are documented too, so links inside private docs are checked.
+entry = """cargo doc --locked --no-deps --document-private-items --config 'build.rustdocflags=["-D", "warnings"]'"""
+language = "system"
+types = ["rust"]
+pass_filenames = false
+stages = ["manual"]
+
+# External hooks =======================================================================================================
+
+[[repos]]
+repo = "https://github.com/pre-commit/pre-commit-hooks"
+rev = "v5.0.0"
+hooks = [
+  { id = "check-executables-have-shebangs" },
+  # Rust inner attributes start with `#![...]`, which the shebang detector mistakes for `#!/...`.
+  { id = "check-shebang-scripts-are-executable", exclude_types = ["rust"] },
+  { id = "mixed-line-ending", args = ["--fix=lf"] },
+]
+
+[[repos]]
+# Prettier rather than mdformat: it keeps LICENSE.md's two-space line breaks as they are.
+repo = "https://github.com/rbubley/mirrors-prettier"
+rev = "v3.8.2"
+hooks = [
+  { id = "prettier", types = ["markdown"] },
+]
