@@ -130,8 +130,27 @@ fn open_array_by_omission() {
         let error = refusal(&schema);
         assert!(matches!(error, SchemaError::OpenArray { .. }), "{schema}: {error:?}");
     }
-    compiled(&with(listed.clone(), "items", json!(false)));
-    compiled(&with(listed, "items", json!({"type": "string"})));
+    let counted = with(listed, "minItems", json!(0));
+    compiled(&with(counted.clone(), "items", json!(false)));
+    compiled(&with(counted, "items", json!({"type": "string"})));
+}
+
+#[skuld::test]
+fn listed_items_without_min_items() {
+    let listed = json!({"type": "array", "prefixItems": [{"const": "a"}], "items": false});
+    for schema in [
+        listed.clone(),
+        json!({"const": ["a"], "prefixItems": [true], "items": true}),
+    ] {
+        let error = refusal(&schema);
+        assert!(
+            matches!(error, SchemaError::OptionalPrefix { .. }),
+            "{schema}: {error:?}"
+        );
+        assert_eq!(place(&error), "", "{schema}");
+    }
+    assert_passes(&with(listed.clone(), "minItems", json!(0)), &json!([]));
+    assert_schema_miss(&with(listed, "minItems", json!(1)), &json!([]));
 }
 
 /// The kind a refusal of `schema` says `keyword` restricts.
@@ -174,7 +193,11 @@ fn kind_keyword_without_its_type() {
         for schema in [json!({}), other.clone()] {
             assert_untyped(&with(schema, keyword, value.clone()), keyword, kind);
         }
-        compiled(&with(typed.clone(), keyword, value));
+        let mut schema = with(typed.clone(), keyword, value);
+        if keyword == "prefixItems" {
+            schema["minItems"] = json!(0);
+        }
+        compiled(&schema);
     }
     compiled(&json!({"const": "a", "minLength": 1}));
     compiled(&json!({"enum": ["a"], "pattern": "^a$"}));
@@ -260,7 +283,98 @@ fn typed_object_or_array_left_open() {
     compiled(&json!({"type": "array", "enum": [[]]}));
     // Anything.
     compiled(&json!(true));
-    compiled(&json!({}));
+}
+
+#[skuld::test]
+fn a_schema_says_which_values_it_admits() {
+    for (schema, pointer) in [
+        (json!({}), ""),
+        (json!({"title": "t", "description": "d", "$comment": "c"}), ""),
+        (json!({"$defs": {"a": true}}), ""),
+        (
+            json!({"type": "object", "additionalProperties": false, "properties": {"HostConfig": {}}}),
+            "/properties/HostConfig",
+        ),
+    ] {
+        let error = refusal(&schema);
+        assert!(matches!(error, SchemaError::ValuesUnsaid { .. }), "{schema}: {error:?}");
+        assert_eq!(place(&error), pointer, "{schema}");
+        assert!(error.to_string().contains("write `true` for anything"), "{error}");
+    }
+    // Each of these is enough.
+    for schema in [
+        json!({"type": "null"}),
+        json!({"const": 1}),
+        json!({"enum": [1]}),
+        json!({"$ref": "#/$defs/d", "$defs": {"d": true}}),
+        json!({"allOf": [true]}),
+        json!({"anyOf": [true]}),
+        json!({"oneOf": [true]}),
+        json!({"not": false}),
+    ] {
+        compiled(&schema);
+    }
+}
+
+#[skuld::test]
+fn unused_definition() {
+    let object = json!({"type": "object", "additionalProperties": true});
+    let string = json!({"type": "string"});
+    let with_defs = |definitions| with(object.clone(), "$defs", definitions);
+    for (schema, pointer) in [
+        (with_defs(json!({"create": string})), "/$defs/create"),
+        // A `$ref` to the whole schema does not point into the definition.
+        (
+            json!({"type": "array", "items": {"$ref": "#"}, "$defs": {"a": string}}),
+            "/$defs/a",
+        ),
+        // A `$ref` from inside the definition is no use of it.
+        (
+            with_defs(json!({"a": {"type": "array", "items": {"$ref": "#/$defs/a"}}})),
+            "/$defs/a",
+        ),
+        // Nor is one from a definition that is unused itself.
+        (
+            with_defs(json!({"a": {"type": "array", "items": {"$ref": "#/$defs/b"}}, "b": string})),
+            "/$defs/a",
+        ),
+        (
+            with_defs(json!({
+                "a": {"type": "array", "items": {"$ref": "#/$defs/b"}},
+                "b": {"type": "array", "items": {"$ref": "#/$defs/a"}},
+            })),
+            "/$defs/a",
+        ),
+        // A definition inside a used one.
+        (
+            json!({"$ref": "#/$defs/a", "$defs": {"a": {"type": "string", "$defs": {"b": string}}}}),
+            "/$defs/a/$defs/b",
+        ),
+        // `ab` is not inside `a`: neither what points into `ab` nor what `ab` holds counts for `a`.
+        (
+            json!({"$ref": "#/$defs/ab", "$defs": {"a": string, "ab": {"$ref": "#/$defs/c"}, "c": string}}),
+            "/$defs/a",
+        ),
+    ] {
+        let error = refusal(&schema);
+        assert!(matches!(error, SchemaError::UnusedDef { .. }), "{schema}: {error:?}");
+        assert_eq!(place(&error), pointer, "{schema}");
+    }
+    for schema in [
+        // Each is used by the one after it.
+        json!({"$ref": "#/$defs/c", "$defs": {"a": string, "b": {"$ref": "#/$defs/a"}, "c": {"$ref": "#/$defs/b"}}}),
+        // Pointing into a definition uses it.
+        json!({
+            "$ref": "#/$defs/a/properties/x",
+            "$defs": {"a": {"type": "object", "additionalProperties": true, "properties": {"x": string}}},
+        }),
+        json!({"$ref": "#/%24defs/a", "$defs": {"a": string}}),
+        with_defs(json!({})),
+        // A property of this name holds no definitions.
+        with(object.clone(), "properties", json!({"$defs": {"type": "string"}})),
+    ] {
+        compiled(&schema);
+    }
 }
 
 #[skuld::test]
@@ -325,6 +439,7 @@ fn ref_to_a_place_that_is_not_a_schema() {
         "properties": {
             "a": {"const": {"properties": {}, "nope": 1}, "enum": [{"nope": 1}]},
             "a%2Fconst": true,
+            "u": {"$ref": "#/$defs/d"},
         },
         "$defs": {"d": true},
     });
@@ -362,13 +477,16 @@ fn ref_cycle_on_one_value() {
             "/$defs/a",
         ),
         // Also when nothing refers to the definition.
-        (json!({"$defs": {"a": {"$ref": "#/$defs/a"}}}), "/$defs/a"),
+        (
+            json!({"type": "string", "$defs": {"a": {"$ref": "#/$defs/a"}}}),
+            "/$defs/a",
+        ),
         (json!({"not": {"$ref": "#"}}), "/not"),
         (json!({"anyOf": [{"$ref": "#"}, string]}), "/anyOf/0"),
         (json!({"allOf": [string, {"$ref": "#"}]}), "/allOf/1"),
         (json!({"oneOf": [{"not": {"$ref": "#"}}]}), "/oneOf/0/not"),
         (
-            json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/%24defs/a"}}}),
+            json!({"type": "string", "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/%24defs/a"}}}),
             "/$defs/a",
         ),
     ] {
@@ -384,7 +502,7 @@ fn ref_recursion_into_the_document() {
         json!({"type": "object", "additionalProperties": false, "properties": {"a": {"$ref": "#"}}}),
         json!({"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#"}]}}),
         json!({"type": "array", "items": {"$ref": "#"}}),
-        json!({"type": "array", "prefixItems": [{"$ref": "#"}], "items": false}),
+        json!({"type": "array", "prefixItems": [{"$ref": "#"}], "items": false, "minItems": 0}),
         json!({"type": "object", "additionalProperties": true, "propertyNames": {"$ref": "#"}}),
         // Two ways to one schema are no cycle.
         json!({"$defs": {"a": true}, "allOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/a"}]}),
@@ -421,7 +539,7 @@ fn every_position_is_walked() {
             "/properties/p",
             |s| json!({"type": "object", "additionalProperties": true, "properties": {"p": s}}),
         ),
-        ("/$defs/d", |s| json!({"$defs": {"d": s}})),
+        ("/$defs/d", |s| json!({"$ref": "#/$defs/d", "$defs": {"d": s}})),
         (
             "/additionalProperties",
             |s| json!({"type": "object", "additionalProperties": s}),
@@ -434,7 +552,7 @@ fn every_position_is_walked() {
         ("/not", |s| json!({"not": s})),
         (
             "/prefixItems/0",
-            |s| json!({"type": "array", "prefixItems": [s], "items": false}),
+            |s| json!({"type": "array", "prefixItems": [s], "items": false, "minItems": 0}),
         ),
         ("/allOf/0", |s| json!({"allOf": [s]})),
         ("/anyOf/0", |s| json!({"anyOf": [s]})),
@@ -442,6 +560,8 @@ fn every_position_is_walked() {
     ];
     let faults = [
         json!({"nope": 1}),
+        json!({}),
+        json!({"type": "array", "items": true, "prefixItems": [true]}),
         json!({"type": "object", "properties": {"a": true}}),
         json!({"type": "array", "prefixItems": [true]}),
         json!({"type": "object"}),
@@ -496,7 +616,7 @@ fn validator_errors() {
         json!({"$ref": 5}),
         json!({"type": "string", "pattern": 5}),
         json!({"allOf": {}}),
-        json!({"$defs": 5}),
+        json!({"type": "string", "$defs": 5}),
         with(valid(), "required", json!("Image")),
         with(valid(), "properties", json!(5)),
     ] {
@@ -557,7 +677,7 @@ fn case_variant() {
     assert_passes(&open, &document);
 
     // Declared anywhere in the schema, looked for anywhere in the document.
-    let declares = with(
+    let mut declares = with(
         open,
         "$defs",
         json!({"d": {
@@ -566,6 +686,7 @@ fn case_variant() {
             "properties": {"Privileged": false, "Sysctls": true},
         }}),
     );
+    declares["properties"]["Nested"] = json!({"$ref": "#/$defs/d"});
     assert_case_variant(&declares, &document, "privileged", "Privileged");
     assert_case_variant(
         &declares,

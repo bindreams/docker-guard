@@ -560,7 +560,7 @@ fn schema_errors() {
     );
     schema_refuses!("{$ref: 'other.json#/a'}", "", SchemaError::Ref { .. });
     schema_refuses!(
-        "{$defs: {a: {$ref: '#/$defs/a'}}}",
+        "{type: string, $defs: {a: {$ref: '#/$defs/a'}}}",
         ".$defs.a",
         SchemaError::RefCycle { .. }
     );

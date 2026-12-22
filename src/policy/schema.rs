@@ -1,5 +1,15 @@
-//! A JSON Schema of a policy file. `jsonschema` ignores a keyword it does not know and leaves an object open unless
-//! told otherwise, so a typo or an omission would loosen a rule: the schema is read here before it is compiled.
+//! A JSON Schema of a policy file, read here before `jsonschema` compiles it, so that it admits no more than it reads
+//! as.
+//!
+//! A schema is `true` (anything), `false`, or an object of supported keywords, at least one of which says which values it
+//! admits: `type`, `const`, `enum`, `$ref`, `allOf`, `anyOf`, `oneOf` or `not`. A kind that `type` admits has its
+//! contents stated (`additionalProperties` for an object, `items` for an array), unless `const` or `enum` writes them
+//! out. A keyword that restricts one kind stands beside a `type` that includes it, or beside `const` or `enum`.
+//! `properties` and `required` stand beside `additionalProperties`, and `prefixItems` beside `items` and `minItems`. A
+//! `$defs` entry is one that a `$ref` uses.
+//!
+//! What is written applies, with two exceptions, both open: a property that is listed and absent passes unless
+//! `required` names it, and under `not` and `oneOf` a narrower schema admits more.
 
 use std::collections::{HashMap, HashSet};
 
@@ -29,6 +39,9 @@ const OF_ONE_KIND: [(&str, &str); 14] = [
     ("maximum", "number"),
 ];
 
+/// The keywords that say which values a schema object admits.
+const ADMITTING: [&str; 8] = ["type", "const", "enum", "$ref", "allOf", "anyOf", "oneOf", "not"];
+
 /// Why a schema does not load. `at` is the JSON pointer of the schema object at fault.
 #[derive(Debug, thiserror::Error)]
 pub enum SchemaError {
@@ -42,6 +55,12 @@ pub enum SchemaError {
     OpenObject { at: Location },
     #[error("`#{at}`: an array is left open: state `items`")]
     OpenArray { at: Location },
+    #[error("`#{at}`: does not say which values it admits: state a `type`, or write `true` for anything")]
+    ValuesUnsaid { at: Location },
+    #[error("`#{at}`: the items `prefixItems` lists may be absent: state `minItems`, 0 to allow that")]
+    OptionalPrefix { at: Location },
+    #[error("`#{at}`: no `$ref` uses this definition, so it restricts nothing")]
+    UnusedDef { at: Location },
     /// [`Schema::check`] would refuse every document that uses either.
     #[error("`#{at}`: {second:?} differs only in case from {first:?}, written elsewhere in the schema")]
     TwoSpellings {
@@ -86,6 +105,9 @@ impl SchemaError {
             | NotBuilt { at }
             | OpenObject { at }
             | OpenArray { at }
+            | ValuesUnsaid { at }
+            | OptionalPrefix { at }
+            | UnusedDef { at }
             | TwoSpellings { at, .. }
             | UntypedKeyword { at, .. }
             | UnanchoredPattern { at, .. }
@@ -136,8 +158,9 @@ impl Schema {
             .with_pattern_options(PatternOptions::regex().syntax(PatternSyntax::Engine))
             .build(schema)
             .map_err(|error| SchemaError::Validator(Box::new(error)))?;
-        walk.check_refs()?;
+        let targets = walk.check_refs()?;
         walk.check_cycles()?;
+        walk.check_definitions(&targets)?;
         Ok(Schema {
             source: schema.clone(),
             validator,
@@ -178,6 +201,8 @@ struct Walk {
     declared: HashMap<String, String>,
     /// The pointer of every place that was read as a schema.
     schemas: HashSet<String>,
+    /// Each `$defs` entry, an outer one before those inside it.
+    definitions: Vec<Location>,
     /// Each `$ref`, with the pointer of the schema object that holds it.
     refs: Vec<(Location, String)>,
     /// From a schema object to those it applies to the very value it judges: through `allOf`, `anyOf`, `oneOf`,
@@ -212,10 +237,13 @@ impl Walk {
             match keyword.as_str() {
                 "properties" | "$defs" => {
                     for (name, inner) in value.as_object().into_iter().flatten() {
+                        let place = at.join(keyword.as_str()).join(name.as_str());
                         if keyword == "properties" {
                             self.declare(&at, name)?;
+                        } else {
+                            self.definitions.push(place.clone());
                         }
-                        self.schema(at.join(keyword.as_str()).join(name.as_str()), inner)?;
+                        self.schema(place, inner)?;
                     }
                 }
                 "additionalProperties" | "items" | "propertyNames" => {
@@ -277,6 +305,9 @@ impl Walk {
         if let Some((keyword, kind)) = unapplied.filter(|_| !written_out) {
             return Err(SchemaError::UntypedKeyword { at, keyword, kind });
         }
+        if !ADMITTING.into_iter().any(has) {
+            return Err(SchemaError::ValuesUnsaid { at });
+        }
         // Whether `type` lets a value of `kind` through with its contents unsaid: `const` and `enum` write them out.
         let admits = |kind| includes(kind) && !written_out;
         if (has("properties") || has("required") || admits("object")) && !has("additionalProperties") {
@@ -284,6 +315,9 @@ impl Walk {
         }
         if (has("prefixItems") || admits("array")) && !has("items") {
             return Err(SchemaError::OpenArray { at });
+        }
+        if has("prefixItems") && !has("minItems") {
+            return Err(SchemaError::OptionalPrefix { at });
         }
         Ok(())
     }
@@ -296,7 +330,9 @@ impl Walk {
     }
 
     /// Refuses a `$ref` to a place that was not read as a schema: `jsonschema` would take it for one, unchecked.
-    fn check_refs(&mut self) -> Result<(), SchemaError> {
+    /// Returns the pointer of each `$ref`'s schema object with the pointer it points to.
+    fn check_refs(&mut self) -> Result<Vec<(Location, String)>, SchemaError> {
+        let mut found = Vec::new();
         for (at, reference) in &self.refs {
             // Read as `jsonschema` reads it: the fragment, percent-decoded, is a JSON pointer.
             let pointer = percent_decode_str(&reference[1..]).decode_utf8();
@@ -307,9 +343,10 @@ impl Walk {
                 });
             };
             let targets = self.same_value.entry(at.as_str().to_owned()).or_default();
-            targets.push(pointer.into_owned());
+            targets.push(pointer.clone().into_owned());
+            found.push((at.clone(), pointer.into_owned()));
         }
-        Ok(())
+        Ok(found)
     }
 
     /// Refuses a `$ref` cycle that never steps into the document: `jsonschema` takes it as `true`. Run after
@@ -325,6 +362,31 @@ impl Walk {
             }
         }
         Ok(())
+    }
+
+    /// Refuses a `$defs` entry that no `$ref` points to or into: it reads as a restriction and is none. A `$ref` counts
+    /// once no unused entry holds it. `refs` is what [`Walk::check_refs`] returns.
+    fn check_definitions(&self, refs: &[(Location, String)]) -> Result<(), SchemaError> {
+        let holds = |entry: &Location, pointer: &str| {
+            let rest = pointer.strip_prefix(entry.as_str());
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let mut unused: Vec<&Location> = self.definitions.iter().collect();
+        loop {
+            let before = unused.len();
+            for (at, target) in refs {
+                if !unused.iter().any(|entry| holds(entry, at.as_str())) {
+                    unused.retain(|entry| !holds(entry, target));
+                }
+            }
+            if unused.len() == before {
+                break;
+            }
+        }
+        match unused.first() {
+            Some(&entry) => Err(SchemaError::UnusedDef { at: entry.clone() }),
+            None => Ok(()),
+        }
     }
 
     fn leads_back(&self, start: &str) -> bool {
