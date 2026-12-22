@@ -350,7 +350,22 @@ fn unused_definition() {
             json!({"$ref": "#/$defs/a", "$defs": {"a": {"type": "string", "$defs": {"b": string}}}}),
             "/$defs/a/$defs/b",
         ),
-        // `ab` is not inside `a`: neither what points into `ab` nor what `ab` holds counts for `a`.
+        // A `$ref` into a definition applies only the part it points to.
+        (
+            json!({
+                "$ref": "#/$defs/a/properties/x",
+                "$defs": {"a": {"type": "object", "additionalProperties": true, "properties": {"x": string}}},
+            }),
+            "/$defs/a",
+        ),
+        (
+            json!({
+                "$ref": "#/$defs/a/$defs/b",
+                "$defs": {"a": {"$ref": "#/$defs/c", "$defs": {"b": string}}, "c": object},
+            }),
+            "/$defs/a",
+        ),
+        // `ab` is not inside `a`: neither what points to `ab` nor what `ab` holds counts for `a`.
         (
             json!({"$ref": "#/$defs/ab", "$defs": {"a": string, "ab": {"$ref": "#/$defs/c"}, "c": string}}),
             "/$defs/a",
@@ -363,11 +378,6 @@ fn unused_definition() {
     for schema in [
         // Each is used by the one after it.
         json!({"$ref": "#/$defs/c", "$defs": {"a": string, "b": {"$ref": "#/$defs/a"}, "c": {"$ref": "#/$defs/b"}}}),
-        // Pointing into a definition uses it.
-        json!({
-            "$ref": "#/$defs/a/properties/x",
-            "$defs": {"a": {"type": "object", "additionalProperties": true, "properties": {"x": string}}},
-        }),
         json!({"$ref": "#/%24defs/a", "$defs": {"a": string}}),
         with_defs(json!({})),
         // A property of this name holds no definitions.

@@ -546,6 +546,17 @@ fn schema_errors() {
     schema_refuses!("{x-match: y}", "", SchemaError::NotBuilt { .. });
     schema_refuses!("{type: object}", "", SchemaError::OpenObject { .. });
     schema_refuses!("{type: array}", "", SchemaError::OpenArray { .. });
+    schema_refuses!("{}", "", SchemaError::ValuesUnsaid { .. });
+    schema_refuses!(
+        "{type: array, items: true, prefixItems: [true]}",
+        "",
+        SchemaError::OptionalPrefix { .. }
+    );
+    schema_refuses!(
+        "{type: string, $defs: {a: true}}",
+        ".$defs.a",
+        SchemaError::UnusedDef { .. }
+    );
     schema_refuses!(
         "{type: object, additionalProperties: true, required: [a, A]}",
         "",
