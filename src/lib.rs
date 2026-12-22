@@ -4,6 +4,7 @@ mod causes;
 pub mod docker;
 pub mod engine;
 pub mod policy;
+pub mod reply;
 pub mod request;
 
 pub use causes::with_causes;
