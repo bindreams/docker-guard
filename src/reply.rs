@@ -11,7 +11,6 @@ use hyper::body::{Body, Bytes, Frame};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue};
 use hyper::http::response::Parts;
 use hyper::{Response, StatusCode};
-use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
 use crate::docker::{AnswerFault, DockerError, ReplyBody};
@@ -58,7 +57,7 @@ pub enum ReplyFailure {
     /// A document that is not JSON or is too large.
     #[error("Docker's reply cannot be read")]
     Document(#[source] Arc<AnswerFault>),
-    #[error("Docker's reply has a document that is neither an object nor an array")]
+    #[error("Docker's reply has a document that is a string, a number or a boolean")]
     NothingKept,
     /// An error of Docker's own, without a message to pass on.
     #[error("Docker answered {} and gave no message", status.as_u16())]
@@ -108,11 +107,14 @@ pub async fn pass(reply: Response<ReplyBody>, keep: Option<Arc<KeepTree>>, on_cu
     head.headers.remove(CONTENT_LENGTH);
     let mut documents = Documents::new(body);
     let first = poll_fn(|context| documents.poll_next(context)).await;
-    let reduced = if head.status.is_success() || head.status == StatusCode::NOT_MODIFIED {
-        reduce_success(first, documents, keep, on_cut)
-    } else {
-        head.headers.insert(CONTENT_TYPE, JSON);
-        reduce_error(head.status, first)
+    let reduced = match first {
+        // A `HEAD`, a 204, a 304.
+        None => Ok(Empty::new().map_err(|never| match never {}).boxed()),
+        Some(first) if head.status.is_success() => reduce_success(first, documents, keep, on_cut),
+        Some(first) => {
+            head.headers.insert(CONTENT_TYPE, JSON);
+            reduce_error(head.status, first)
+        }
     };
     match reduced {
         Ok(body) => ClientReply {
@@ -134,14 +136,11 @@ pub async fn pass(reply: Response<ReplyBody>, keep: Option<Arc<KeepTree>>, on_cu
 
 /// `first` is what `documents` gave first.
 fn reduce_success(
-    first: Option<Result<Value, ReplyFailure>>,
+    first: Result<Value, ReplyFailure>,
     documents: Documents,
     keep: Arc<KeepTree>,
     on_cut: CutReport,
 ) -> Result<ClientBody, ReplyFailure> {
-    let Some(first) = first else {
-        return Ok(Empty::new().map_err(|never| match never {}).boxed());
-    };
     let body = Reduced {
         first: Some(reduce(&keep, first?)?),
         documents,
@@ -152,13 +151,12 @@ fn reduce_success(
 }
 
 /// The body of an error reply cut to its message.
-fn reduce_error(status: StatusCode, first: Option<Result<Value, ReplyFailure>>) -> Result<ClientBody, ReplyFailure> {
-    let document = first.transpose().map_err(|failure| match failure {
+fn reduce_error(status: StatusCode, first: Result<Value, ReplyFailure>) -> Result<ClientBody, ReplyFailure> {
+    let document = first.map_err(|failure| match failure {
         ReplyFailure::Document(fault) => ReplyFailure::ErrorReply { status, fault },
         failure => failure,
     })?;
-    let message = document.as_ref().and_then(|document| document.get("message"));
-    match message.and_then(Value::as_str) {
+    match document.get("message").and_then(Value::as_str) {
         Some(message) => Ok(message_body(message)),
         None => Err(ReplyFailure::ErrorReply {
             status,
@@ -170,9 +168,12 @@ fn reduce_error(status: StatusCode, first: Option<Result<Value, ReplyFailure>>) 
     }
 }
 
-/// A line with what `keep` leaves of a document.
+/// A line with what `keep` leaves of a document. `null` is an empty list as Go writes it, and stays.
 fn reduce(keep: &KeepTree, document: Value) -> Result<Bytes, ReplyFailure> {
-    let kept = keep.filter(document).ok_or(ReplyFailure::NothingKept)?;
+    let kept = match document {
+        Value::Null => Value::Null,
+        document => keep.filter(document).ok_or(ReplyFailure::NothingKept)?,
+    };
     Ok(format!("{kept}\n").into())
 }
 
@@ -262,23 +263,20 @@ impl Documents {
             .take_while(|byte| is_space(byte))
             .count();
         let rest = &self.buffer[self.start..];
-        // This runs again for each chunk of a document, so it builds no value until the document is whole.
-        let mut stream = serde_json::Deserializer::from_slice(rest).into_iter::<IgnoredAny>();
-        let (whole, length) = match stream.next() {
+        let mut stream = serde_json::Deserializer::from_slice(rest).into_iter::<Value>();
+        let (document, length) = match stream.next() {
             None => return Ok(None),
-            Some(Ok(IgnoredAny)) => (true, stream.byte_offset()),
-            Some(Err(error)) if error.is_eof() && !self.ended => (false, rest.len()),
+            Some(Ok(document)) => (Some(document), stream.byte_offset()),
+            Some(Err(error)) if error.is_eof() && !self.ended => (None, rest.len()),
             Some(Err(error)) => return Err(AnswerFault::NotJson(error)),
         };
         if length > MAX_DOCUMENT {
             return Err(AnswerFault::TooLarge { limit: MAX_DOCUMENT });
         }
-        if !whole {
-            return Ok(None);
+        if document.is_some() {
+            self.start += length;
         }
-        let document = serde_json::from_slice(&rest[..length]).map_err(AnswerFault::NotJson)?;
-        self.start += length;
-        Ok(Some(document))
+        Ok(document)
     }
 }
 

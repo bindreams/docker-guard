@@ -280,10 +280,39 @@ fn keep_on_an_array() {
 
 #[skuld::test]
 fn keep_on_empty_body() {
-    // A 304 answers a start of a container that runs; HTTP gives it no body.
-    for (status, chunks) in [(200, &[][..]), (204, &[]), (304, &[]), (200, &[" \r\n", "\t"])] {
-        let mut client = passed(whole(status, &[], chunks), id());
+    // A 304 answers a start of a container that runs, a 404 without a body a `HEAD`.
+    for (status, chunks) in [
+        (200, &[][..]),
+        (204, &[]),
+        (304, &[]),
+        (404, &[]),
+        (200, &[" \r\n", "\t"]),
+    ] {
+        let mut client = passed(whole(status, &[("Api-Version", "1.56")], chunks), id());
         assert_eq!(client.status(), status);
+        assert_eq!(client.header("api-version"), Some("1.56"));
+        client.assert_ends();
+    }
+}
+
+/// Go writes an empty list as `null`: Docker does for the changes of a container that has none.
+#[skuld::test]
+fn keep_on_null() {
+    let mut client = passed(whole(200, &[], &["null\n"]), id());
+    assert_eq!(client.status(), 200);
+    assert_eq!(client.document(), Value::Null);
+    client.assert_ends();
+}
+
+#[skuld::test]
+fn keep_does_not_depend_on_the_chunks() {
+    let document = r#"{"Id":[-1,1.5,-2.5e+10,1E-5,0,"\u00e9\ud83d\ude00\n",true,false,null]}"#;
+    let expected: Value = serde_json::from_str(document).unwrap();
+    for at in 1..document.len() {
+        let (head, tail) = document.split_at(at);
+        let mut client = passed(whole(200, &[], &[head, tail]), id());
+        assert_eq!(client.status(), 200, "{head}");
+        assert_eq!(client.document(), expected, "{head}");
         client.assert_ends();
     }
 }
@@ -414,7 +443,6 @@ fn keep_on_error_reply() {
     let too_large = sized(LIMIT + 1);
     for body in [
         "secret",
-        "",
         r#"{"error":"secret"}"#,
         r#"{"message":["secret"]}"#,
         "\"secret\"",
