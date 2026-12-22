@@ -1,0 +1,418 @@
+use serde_json::{Value, json};
+
+use super::*;
+
+/// `{type: object, additionalProperties: false, required: [Image], properties: {Image: {const: "x"}}}`
+fn valid() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["Image"],
+        "properties": {"Image": {"const": "x"}},
+    })
+}
+
+fn with(mut schema: Value, keyword: &str, value: Value) -> Value {
+    schema[keyword] = value;
+    schema
+}
+
+fn without(mut schema: Value, keyword: &str) -> Value {
+    schema.as_object_mut().expect("an object").remove(keyword);
+    schema
+}
+
+#[track_caller]
+fn compiled(schema: &Value) -> Schema {
+    Schema::compile(schema).unwrap_or_else(|error| panic!("{schema}: {error}"))
+}
+
+#[track_caller]
+fn refusal(schema: &Value) -> SchemaError {
+    match Schema::compile(schema) {
+        Ok(_) => panic!("{schema}: compiled"),
+        Err(error) => error,
+    }
+}
+
+/// The pointer a refusal names.
+#[track_caller]
+fn place(error: &SchemaError) -> &str {
+    use SchemaError::*;
+    match error {
+        NotASchema { at }
+        | UnknownKeyword { at, .. }
+        | NotBuilt { at }
+        | OpenObject { at }
+        | OpenArray { at }
+        | UnanchoredPattern { at, .. }
+        | UnsupportedPattern { at, .. }
+        | Ref { at, .. } => at.as_str(),
+        Validator(error) => panic!("jsonschema's refusal: {error}"),
+    }
+}
+
+// Loading =====
+
+#[skuld::test]
+fn the_valid_schema_compiles() {
+    compiled(&valid());
+    compiled(&json!(true));
+    compiled(&json!(false));
+}
+
+#[skuld::test]
+fn unknown_keyword() {
+    for keyword in ["additionalProperites", "format", "patternProperties", "$schema", "if"] {
+        let error = refusal(&with(valid(), keyword, json!(false)));
+        match &error {
+            SchemaError::UnknownKeyword { keyword: named, .. } => assert_eq!(named, keyword),
+            other => panic!("{keyword}: {other:?}"),
+        }
+        assert_eq!(place(&error), "", "{keyword}");
+    }
+    let error = refusal(&with(valid(), "x-match", json!("y")));
+    assert!(matches!(error, SchemaError::NotBuilt { .. }), "{error:?}");
+}
+
+#[skuld::test]
+fn the_pointer_escapes_names() {
+    let schema = json!({"additionalProperties": true, "properties": {"a/b~c": {"nope": 1}}});
+    assert_eq!(place(&refusal(&schema)), "/properties/a~1b~0c");
+}
+
+#[skuld::test]
+fn open_object_by_omission() {
+    for schema in [
+        without(valid(), "additionalProperties"),
+        without(without(valid(), "additionalProperties"), "properties"),
+    ] {
+        let error = refusal(&schema);
+        assert!(matches!(error, SchemaError::OpenObject { .. }), "{schema}: {error:?}");
+    }
+    compiled(&with(valid(), "additionalProperties", json!(true)));
+}
+
+#[skuld::test]
+fn unanchored_pattern() {
+    let places = |pattern: &str| {
+        let mut under_property = valid();
+        under_property["properties"]["Image"] = json!({"pattern": pattern});
+        let under_names = with(valid(), "propertyNames", json!({"pattern": pattern}));
+        [under_property, under_names]
+    };
+    for pattern in ["foo", "^foo", "foo$", "^a|b$", "(?m)^foo$", ""] {
+        for schema in places(pattern) {
+            let error = refusal(&schema);
+            assert!(
+                matches!(error, SchemaError::UnanchoredPattern { .. }),
+                "{schema}: {error:?}"
+            );
+        }
+    }
+    for pattern in ["^foo$", "^(a|b)$", "^.*foo.*$"] {
+        for schema in places(pattern) {
+            compiled(&schema);
+        }
+    }
+}
+
+#[skuld::test]
+fn unsupported_regex() {
+    for pattern in ["^(?=a)a$", r"^(a)\1$"] {
+        let error = refusal(&json!({"pattern": pattern}));
+        assert!(
+            matches!(error, SchemaError::UnsupportedPattern { .. }),
+            "{pattern}: {error:?}"
+        );
+    }
+}
+
+#[skuld::test]
+fn open_array_by_omission() {
+    let listed = json!({"prefixItems": [{"const": "a"}]});
+    let error = refusal(&listed);
+    assert!(matches!(error, SchemaError::OpenArray { .. }), "{error:?}");
+    compiled(&with(listed.clone(), "items", json!(false)));
+    compiled(&with(listed, "items", json!({"type": "string"})));
+}
+
+#[skuld::test]
+fn remote_ref() {
+    for reference in ["https://example.com/s", "other.json#/a"] {
+        let error = refusal(&json!({"$ref": reference}));
+        assert!(matches!(error, SchemaError::Ref { .. }), "{reference}: {error:?}");
+    }
+    compiled(&json!({"$defs": {"a": {"type": "string"}}, "$ref": "#/$defs/a"}));
+}
+
+/// `jsonschema` takes whatever a `$ref` points at for a schema, also a place that was not read as one.
+#[skuld::test]
+fn ref_to_a_place_that_is_not_a_schema() {
+    let document = json!({
+        "additionalProperties": true,
+        "properties": {
+            "a": {"const": {"properties": {}, "nope": 1}, "enum": [{"nope": 1}]},
+            "a%2Fconst": true,
+        },
+        "$defs": {"d": true},
+    });
+    for reference in [
+        "#/properties",
+        "#/$defs",
+        "#/properties/a/const",
+        "#/properties/a/enum/0",
+        // Read with percent escapes decoded, so this is `/properties/a/const`, not the property `a%2Fconst`.
+        "#/properties/a%2Fconst",
+    ] {
+        let error = refusal(&with(document.clone(), "$ref", json!(reference)));
+        assert!(matches!(error, SchemaError::Ref { .. }), "{reference}: {error:?}");
+    }
+    for reference in [
+        "#",
+        "#/properties/a",
+        "#/$defs/d",
+        "#/%24defs/d",
+        "#/properties/a%252Fconst",
+    ] {
+        let nested = with(document.clone(), "not", json!({"$ref": reference}));
+        compiled(&nested);
+    }
+}
+
+#[skuld::test]
+fn const_is_data() {
+    compiled(&json!({"const": {"format": 1, "properties": {}}}));
+    compiled(&json!({"enum": [{"format": 1, "properties": {}}]}));
+}
+
+#[skuld::test]
+fn not_a_schema() {
+    for schema in [
+        json!({"additionalProperties": true, "properties": {"a": 3}}),
+        json!({"items": [true]}),
+    ] {
+        let error = refusal(&schema);
+        assert!(matches!(error, SchemaError::NotASchema { .. }), "{schema}: {error:?}");
+    }
+    let error = refusal(&json!(3));
+    assert!(matches!(error, SchemaError::NotASchema { .. }), "{error:?}");
+}
+
+#[skuld::test]
+fn every_position_is_walked() {
+    type Place = fn(Value) -> Value;
+    let positions: [(&str, Place); 11] = [
+        ("", |s| s),
+        (
+            "/properties/p",
+            |s| json!({"additionalProperties": true, "properties": {"p": s}}),
+        ),
+        ("/$defs/d", |s| json!({"$defs": {"d": s}})),
+        ("/additionalProperties", |s| json!({"additionalProperties": s})),
+        ("/propertyNames", |s| json!({"propertyNames": s})),
+        ("/items", |s| json!({"items": s})),
+        ("/not", |s| json!({"not": s})),
+        ("/prefixItems/0", |s| json!({"prefixItems": [s], "items": false})),
+        ("/allOf/0", |s| json!({"allOf": [s]})),
+        ("/anyOf/0", |s| json!({"anyOf": [s]})),
+        ("/oneOf/0", |s| json!({"oneOf": [s]})),
+    ];
+    let faults = [
+        json!({"nope": 1}),
+        json!({"properties": {"a": true}}),
+        json!({"prefixItems": [true]}),
+        json!({"$ref": "https://example.com/s"}),
+        json!({"pattern": "a"}),
+    ];
+    for (pointer, position) in positions {
+        compiled(&position(json!(true)));
+        for fault in &faults {
+            let schema = position(fault.clone());
+            assert_eq!(place(&refusal(&schema)), pointer, "{schema}");
+        }
+    }
+}
+
+#[skuld::test]
+fn every_supported_keyword_compiles() {
+    compiled(&json!({
+        "title": "t",
+        "description": "d",
+        "$comment": "c",
+        "type": "object",
+        "required": ["a"],
+        "additionalProperties": false,
+        "propertyNames": {"type": "string", "minLength": 1, "maxLength": 8, "pattern": "^[a-z]+$"},
+        "properties": {
+            "a": {"const": 1},
+            "b": {"enum": [1, 2]},
+            "c": {
+                "type": "array",
+                "prefixItems": [{"type": "integer", "minimum": 0, "maximum": 9}],
+                "items": {"$ref": "#/$defs/s"},
+                "minItems": 1,
+                "maxItems": 3,
+                "uniqueItems": true,
+            },
+            "d": {"allOf": [true], "anyOf": [true], "oneOf": [true], "not": false},
+        },
+        "$defs": {"s": {"type": "string"}},
+    }));
+}
+
+#[skuld::test]
+fn validator_errors() {
+    for schema in [
+        json!({"$ref": "#/$defs/missing"}),
+        json!({"$ref": "#name"}),
+        json!({"type": 5}),
+        json!({"minLength": -1}),
+        // A keyword with a value of the wrong kind is `jsonschema`'s to refuse.
+        json!({"$ref": 5}),
+        json!({"pattern": 5}),
+        json!({"allOf": {}}),
+        json!({"$defs": 5}),
+        with(valid(), "required", json!("Image")),
+        with(valid(), "properties", json!(5)),
+    ] {
+        let error = refusal(&schema);
+        assert!(matches!(error, SchemaError::Validator(_)), "{schema}: {error:?}");
+    }
+}
+
+#[skuld::test]
+fn schemas_are_equal_when_their_documents_are() {
+    assert_eq!(compiled(&valid()), compiled(&valid()));
+    assert_ne!(compiled(&valid()), compiled(&with(valid(), "title", json!("t"))));
+}
+
+// Checking a document =====
+
+#[track_caller]
+fn assert_passes(schema: &Value, document: &Value) {
+    if let Err(miss) = compiled(schema).check(document) {
+        panic!("{schema} {document}: {miss}");
+    }
+}
+
+#[track_caller]
+fn assert_schema_miss(schema: &Value, document: &Value) -> Box<jsonschema::ValidationError<'static>> {
+    match compiled(schema).check(document) {
+        Err(DocumentMiss::Schema(error)) => error,
+        other => panic!("{schema} {document}: expected Schema, got {other:?}"),
+    }
+}
+
+#[track_caller]
+fn assert_case_variant(schema: &Value, document: &Value, key: &str, declared: &str) {
+    match compiled(schema).check(document) {
+        Err(DocumentMiss::CaseVariant { key: k, declared: d }) => {
+            assert_eq!((&*k, &*d), (key, declared), "{schema} {document}")
+        }
+        other => panic!("{schema} {document}: expected CaseVariant, got {other:?}"),
+    }
+}
+
+#[skuld::test]
+fn schema_miss() {
+    let error = assert_schema_miss(&valid(), &json!({}));
+    assert_eq!(error.instance_path().as_str(), "");
+    assert_passes(&valid(), &json!({"Image": "x"}));
+}
+
+#[skuld::test]
+fn case_variant() {
+    let open = with(valid(), "additionalProperties", json!(true));
+    let document = json!({"Image": "x", "privileged": true});
+    assert_passes(&open, &document);
+
+    // Declared anywhere in the schema, looked for anywhere in the document.
+    let declares = with(
+        open,
+        "$defs",
+        json!({"d": {"additionalProperties": true, "properties": {"Privileged": false, "Sysctls": true}}}),
+    );
+    assert_case_variant(&declares, &document, "privileged", "Privileged");
+    assert_case_variant(
+        &declares,
+        &json!({"Image": "x", "a": [{"b": {"PRIVILEGED": true}}]}),
+        "PRIVILEGED",
+        "Privileged",
+    );
+    assert_case_variant(
+        &declares,
+        &json!({"Image": "x", "\u{17f}ysctls": {}}),
+        "\u{17f}ysctls",
+        "Sysctls",
+    );
+    assert_case_variant(&declares, &json!({"image": "x"}), "image", "Image");
+}
+
+/// A name under `required` is declared too: `not: {required: [..]}` would let another spelling through.
+#[skuld::test]
+fn case_variant_of_a_required_name() {
+    let schema = json!({"not": {"additionalProperties": true, "required": ["Privileged"]}});
+    assert_case_variant(&schema, &json!({"privileged": true}), "privileged", "Privileged");
+    assert_schema_miss(&schema, &json!({"Privileged": true}));
+}
+
+/// A key is refused when the schema declares another spelling of it, also if it declares this one too.
+#[skuld::test]
+fn two_declared_spellings_refuse_both() {
+    let schema = json!({"additionalProperties": true, "properties": {"Name": true, "name": true}});
+    assert_case_variant(&schema, &json!({"Name": 1}), "Name", "name");
+    assert_case_variant(&schema, &json!({"name": 1}), "name", "Name");
+}
+
+#[skuld::test]
+fn declared_spelling_passes() {
+    let mut schema = with(valid(), "additionalProperties", json!(true));
+    schema["properties"]["Privileged"] = json!({"const": false});
+    assert_passes(&schema, &json!({"Image": "x", "Privileged": false}));
+}
+
+#[skuld::test]
+fn a_miss_shows_no_value() {
+    let schema = json!({"additionalProperties": false, "properties": {"Env": {"items": {"pattern": "^A=.*$"}}}});
+    let miss = compiled(&schema)
+        .check(&json!({"Env": ["SECRET=hunter2"]}))
+        .expect_err("a miss");
+    assert_eq!(
+        miss.to_string(),
+        "does not satisfy the schema at `#/properties/Env/items/pattern`"
+    );
+    assert!(std::error::Error::source(&miss).is_none());
+}
+
+/// Unicode digits are the `regex` crate's reading of `\d`; ECMA 262 means `0` to `9`.
+#[skuld::test]
+fn pattern_uses_the_regex_crate() {
+    let schema = json!({"pattern": r"^\d+$"});
+    assert_passes(&schema, &json!("\u{663}"));
+    assert_schema_miss(&schema, &json!("a"));
+}
+
+#[skuld::test]
+fn large_integers_are_compared_exactly() {
+    let max = json!(18446744073709551615_u64);
+    let below = json!(18446744073709551614_u64);
+    for schema in [json!({"const": max}), json!({"enum": [max]}), json!({"minimum": max})] {
+        assert_passes(&schema, &max);
+        assert_schema_miss(&schema, &below);
+    }
+    assert_schema_miss(&json!({"const": {"n": max}}), &json!({"n": below}));
+
+    // 2^53 and the integer after it are one 64-bit float.
+    let exact = json!(9007199254740992_u64);
+    let after = json!(9007199254740993_u64);
+    for schema in [
+        json!({"maximum": exact}),
+        json!({"const": exact}),
+        json!({"maximum": 9007199254740992.0}),
+    ] {
+        assert_passes(&schema, &exact);
+        assert_schema_miss(&schema, &after);
+    }
+    assert_passes(&json!({"uniqueItems": true}), &json!([exact, after]));
+}

@@ -19,7 +19,9 @@ redundant_explicit_links = "deny"
 harness = false
 
 [dependencies]
+jsonschema = { version = "0.67", default-features = false }
 percent-encoding = "2.3"
+regex-syntax = "0.8"
 serde = "1"
 # `float_roundtrip`: a float is read as Go reads it, as the nearest 64-bit float.
 serde_json = { version = "1", features = ["float_roundtrip"] }
