@@ -9,13 +9,11 @@ repo = "local"
 [[repos.hooks]]
 id = "no-std-test"
 name = "no stray #[test] attribute"
-# Every test is registered with the skuld harness via `#[skuld::test]`. A bare `#[test]` is invisible to
-# skuld's runner and would silently not run.
-entry = '^\s*#\[test\]'
+# Every test is registered with the skuld harness via `#[skuld::test]`. The test targets have `harness = false`, so
+# the compiler drops a `#[test]` function without a warning and it never runs.
+entry = '^\s*#\[(tokio::)?test\b'
 language = "pygrep"
 types = ["rust"]
-# `_tests.rs` files and `tests/` are test sites, where the compiler reports a test the harness does not see.
-exclude = '(_tests\.rs|(^|/)tests/)'
 
 [[repos.hooks]]
 id = "no-cargo-in-tests"
