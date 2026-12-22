@@ -78,7 +78,7 @@ pub enum ValueMiss {
     Document(DocumentMiss),
     /// The document, written as a path, would be other segments than those the rule names.
     DocumentNotAPath,
-    /// Empty, `.` or `..`.
+    /// Empty, `.` or `..`, or has a `/`: a lookup would ask Docker for another path.
     NotAContainerName,
     Label {
         key: String,

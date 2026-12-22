@@ -150,7 +150,9 @@ fn value_part<'a>(
             value: value.to_owned(),
         }),
         Matcher::Document(schema) => document(schema, value).map(|document| Part::Text(encoded(&document))),
-        Matcher::Container(_) if ["", ".", ".."].contains(&value) => Err(ValueMiss::NotAContainerName),
+        Matcher::Container(_) if ["", ".", ".."].contains(&value) || value.contains('/') => {
+            Err(ValueMiss::NotAContainerName)
+        }
         Matcher::Container(matcher) => Ok(Part::Container {
             matcher,
             parameter: parameter.clone(),

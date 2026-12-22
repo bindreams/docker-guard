@@ -170,16 +170,17 @@ async fn container_on_a_query_parameter() {
         Ok(format!("/commit?container={ID}"))
     );
     assert_eq!(docker.received(), own_calls([(Method::GET, LOOKUP)]));
-    for name in ["", ".", ".."] {
+    // Docker answers a lookup of `/web`, `web/` or `../info` with a redirect to another path.
+    for name in ["", ".", "..", "/web", "web/", "../info", "a/b"] {
         // A version prefix causes no ping either.
         for prefix in ["", "/v1.44"] {
             let request = post(&format!("{prefix}/commit?container={name}"));
             assert_eq!(outcome_alone(&policy, &request).await, Err(403), "{prefix} {name:?}");
         }
     }
-    // A `/` cannot leave the segment of the lookup.
-    let docker = FakeDocker::new([(Method::GET, "/containers/..%2Finfo%3Fx/json", reply(404, NO_SUCH))]);
-    let request = post("/commit?container=../info%3Fx");
+    // A `?` cannot leave the segment of the lookup.
+    let docker = FakeDocker::new([(Method::GET, "/containers/web%3Fx/json", reply(404, NO_SUCH))]);
+    let request = post("/commit?container=web%3Fx");
     assert_eq!(outcome(&policy, &docker, &request).await, Err(404));
 }
 

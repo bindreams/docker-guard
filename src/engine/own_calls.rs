@@ -53,7 +53,7 @@ impl<'a, D: Docker> OwnCalls<'a, D> {
         version.ok_or_else(|| unreadable(call, AnswerFault::ApiVersion))
     }
 
-    /// The container `name` names: a name, an ID or a prefix of one, and not empty, `.` or `..`.
+    /// The container `name` names: a name, an ID or a prefix of one, and not empty, `.` or `..`, nor with a `/`.
     pub(super) async fn container(&mut self, name: &str) -> Result<&Lookup, Reason> {
         if !self.containers.contains_key(name) {
             let lookup = self.look_up(name).await?;
