@@ -57,9 +57,12 @@ pub enum SchemaError {
     OpenArray { at: Location },
     #[error("`#{at}`: does not say which values it admits: state a `type`, or write `true` for anything")]
     ValuesUnsaid { at: Location },
-    #[error("`#{at}`: the items `prefixItems` lists may be absent: state `minItems`, 0 to allow that")]
-    OptionalPrefix { at: Location },
-    #[error("`#{at}`: no `$ref` uses this definition, so it restricts nothing")]
+    #[error(
+        "`#{at}`: the items `prefixItems` lists may be absent: state `minItems: {listed}` to require them, or a smaller \
+         number to let the last ones be absent"
+    )]
+    OptionalPrefix { at: Location, listed: usize },
+    #[error("`#{at}`: this definition is not applied: no `$ref` in use points to it")]
     UnusedDef { at: Location },
     /// [`Schema::check`] would refuse every document that uses either.
     #[error("`#{at}`: {second:?} differs only in case from {first:?}, written elsewhere in the schema")]
@@ -106,7 +109,7 @@ impl SchemaError {
             | OpenObject { at }
             | OpenArray { at }
             | ValuesUnsaid { at }
-            | OptionalPrefix { at }
+            | OptionalPrefix { at, .. }
             | UnusedDef { at }
             | TwoSpellings { at, .. }
             | UntypedKeyword { at, .. }
@@ -317,7 +320,8 @@ impl Walk {
             return Err(SchemaError::OpenArray { at });
         }
         if has("prefixItems") && !has("minItems") {
-            return Err(SchemaError::OptionalPrefix { at });
+            let listed = keywords["prefixItems"].as_array().map_or(0, Vec::len);
+            return Err(SchemaError::OptionalPrefix { at, listed });
         }
         Ok(())
     }
@@ -383,7 +387,12 @@ impl Walk {
                 break;
             }
         }
-        match unused.first() {
+        // What only another unused entry points to is not the one to blame. In a cycle each is pointed to.
+        let pointed_to = |entry: &Location| {
+            refs.iter()
+                .any(|(at, target)| entry.as_str() == target && !holds(entry, at.as_str()))
+        };
+        match unused.iter().find(|entry| !pointed_to(entry)).or(unused.first()) {
             Some(&entry) => Err(SchemaError::UnusedDef { at: entry.clone() }),
             None => Ok(()),
         }

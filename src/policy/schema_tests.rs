@@ -149,6 +149,9 @@ fn listed_items_without_min_items() {
         );
         assert_eq!(place(&error), "", "{schema}");
     }
+    // The number that asks for all of them: 1 would leave the second out.
+    let two = refusal(&json!({"type": "array", "prefixItems": [true, true], "items": false})).to_string();
+    assert!(two.contains("`minItems: 2`"), "{two}");
     assert_passes(&with(listed.clone(), "minItems", json!(0)), &json!([]));
     assert_schema_miss(&with(listed, "minItems", json!(1)), &json!([]));
 }
@@ -337,6 +340,11 @@ fn unused_definition() {
         (
             with_defs(json!({"a": {"type": "array", "items": {"$ref": "#/$defs/b"}}, "b": string})),
             "/$defs/a",
+        ),
+        // The one to blame is the one nothing points to, wherever it stands.
+        (
+            with_defs(json!({"a": string, "b": {"type": "array", "items": {"$ref": "#/$defs/a"}}})),
+            "/$defs/b",
         ),
         (
             with_defs(json!({
