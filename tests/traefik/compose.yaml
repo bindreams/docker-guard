@@ -1,0 +1,110 @@
+# The image built from this checkout in front of this machine's Docker, and a Traefik that finds containers through it.
+# `run.sh` runs it and says what must hold.
+name: docker-guard-traefik-test
+
+x-whoami: &whoami
+  image: traefik/whoami:v1.11.0@sha256:200689790a0a0ea48ca45992e0450bc26ccab5307375b41c84dfc4f2475937ab
+  # whoami handles no signal: as the first process it would sit out the grace period of every restart.
+  init: true
+  environment:
+    # What must not come through an inspect.
+    SECRET: ${SECRET:?}
+  networks: [web]
+
+services:
+  guard:
+    build:
+      context: ../..
+    image: docker-guard-traefik-test-guard
+    container_name: docker-guard-traefik-test-guard
+    platform: linux/amd64
+    command: [serve, --policy, /policies/traefik.yaml]
+    group_add: ["${DOCKER_GID:?the group id of /var/run/docker.sock}"]
+    healthcheck:
+      test: [CMD, /docker-guard, health, --policy, /policies/traefik.yaml]
+      # Above the 12 s the command itself waits, so that its message is what a person reads.
+      timeout: 15s
+    # As a deployment runs it.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 64m
+    pids_limit: 64
+    volumes:
+      - type: bind
+        source: /var/run/docker.sock
+        target: /var/run/docker.sock
+        read_only: true
+    networks: [internal]
+
+  traefik:
+    image: traefik:v3.7.16@sha256:1336e85aaed293bd63d005086e0dd013b04078b26aaeb1c18b26a2f928af7e65
+    container_name: docker-guard-traefik-test-traefik
+    command:
+      # The proxy as the endpoint, and opt-in discovery by labels.
+      - --providers.docker.endpoint=tcp://guard:2375
+      - --providers.docker.exposedByDefault=false
+      - --providers.docker.network=docker-guard-traefik-test-web
+      - --providers.docker.constraints=Label(`traefik.expose`,`true`)
+      - --providers.docker.watch=true
+      # `run.sh` reads the routes from it, on port 8080.
+      - --api.insecure=true
+    depends_on:
+      guard:
+        condition: service_healthy
+      # Its route is in Traefik's first look; the other three come through the events stream.
+      early:
+        condition: service_started
+    networks: [internal, web]
+
+  early:
+    <<: *whoami
+    container_name: docker-guard-traefik-test-early
+    labels:
+      traefik.enable: "true"
+      traefik.expose: "true"
+      traefik.http.routers.early.rule: Host(`early.test`)
+
+  late:
+    <<: *whoami
+    container_name: docker-guard-traefik-test-late
+    labels:
+      traefik.enable: "true"
+      traefik.expose: "true"
+      traefik.http.routers.late.rule: Host(`late.test`)
+
+  later:
+    <<: *whoami
+    container_name: docker-guard-traefik-test-later
+    labels:
+      traefik.enable: "true"
+      traefik.expose: "true"
+      traefik.http.routers.later.rule: Host(`later.test`)
+
+  after:
+    <<: *whoami
+    container_name: docker-guard-traefik-test-after
+    labels:
+      traefik.enable: "true"
+      traefik.expose: "true"
+      traefik.http.routers.after.rule: Host(`after.test`)
+
+  client:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+        COPY --from=ghcr.io/jqlang/jq:1.8.1@sha256:4f34c6d23f4b1372ac789752cc955dc67c2ae177eb1b5860b75cdc5091ce6f91 /jq /usr/bin/jq
+    image: docker-guard-traefik-test-client
+    container_name: docker-guard-traefik-test-client
+    command: [sleep, infinity]
+    init: true
+    networks: [internal]
+
+networks:
+  internal:
+    name: docker-guard-traefik-test-internal
+    internal: true
+  web:
+    name: docker-guard-traefik-test-web
+    internal: true
