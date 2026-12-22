@@ -24,6 +24,9 @@ pub enum JsonError {
 
 /// Reads one document. Refuses an object with two keys that [`go_fold`] makes equal, and arrays and objects
 /// nested more than 64 deep.
+///
+/// The key rule holds for every object, because nothing here knows which ones Docker reads into a map: it would keep
+/// both of the labels `Team` and `team`, and this refuses them.
 pub fn parse_json(bytes: &[u8]) -> Result<Value, JsonError> {
     let text = std::str::from_utf8(bytes).map_err(|_| JsonError::NotUtf8)?;
     let mut deserializer = serde_json::Deserializer::from_str(text);
