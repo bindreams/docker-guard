@@ -38,9 +38,9 @@ pub enum SchemaError {
     UnknownKeyword { at: Location, keyword: String },
     #[error("`#{at}`: `x-match` is not built")]
     NotBuilt { at: Location },
-    #[error("`#{at}`: `properties` or `required` without `additionalProperties`")]
+    #[error("`#{at}`: an object is left open: state `additionalProperties`")]
     OpenObject { at: Location },
-    #[error("`#{at}`: `prefixItems` without `items`")]
+    #[error("`#{at}`: an array is left open: state `items`")]
     OpenArray { at: Location },
     /// `items` says nothing about a string, so `{items: ...}` alone accepts any.
     #[error("`#{at}`: `{keyword}` restricts one kind of value only: state `type`, `const` or `enum`")]
@@ -228,10 +228,19 @@ impl Walk {
         {
             return Err(SchemaError::UntypedKeyword { at, keyword });
         }
-        if (has("properties") || has("required")) && !has("additionalProperties") {
+        // Whether `type` lets a value of `kind` through with its contents unsaid: `const` and `enum` write them out.
+        let admits = |kind: &str| {
+            let of_kind = match keywords.get("type") {
+                Some(Value::Array(kinds)) => kinds.iter().any(|one| *one == kind),
+                Some(one) => *one == kind,
+                None => false,
+            };
+            of_kind && !has("const") && !has("enum")
+        };
+        if (has("properties") || has("required") || admits("object")) && !has("additionalProperties") {
             return Err(SchemaError::OpenObject { at });
         }
-        if has("prefixItems") && !has("items") {
+        if (has("prefixItems") || admits("array")) && !has("items") {
             return Err(SchemaError::OpenArray { at });
         }
         Ok(())

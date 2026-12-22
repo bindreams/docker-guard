@@ -88,6 +88,8 @@ fn open_object_by_omission() {
     for schema in [
         without(valid(), "additionalProperties"),
         without(without(valid(), "additionalProperties"), "properties"),
+        json!({"const": {"a": 1}, "properties": {"a": true}}),
+        json!({"enum": [{"a": 1}], "required": ["a"]}),
     ] {
         let error = refusal(&schema);
         assert!(matches!(error, SchemaError::OpenObject { .. }), "{schema}: {error:?}");
@@ -133,8 +135,10 @@ fn unsupported_regex() {
 #[skuld::test]
 fn open_array_by_omission() {
     let listed = json!({"type": "array", "prefixItems": [{"const": "a"}]});
-    let error = refusal(&listed);
-    assert!(matches!(error, SchemaError::OpenArray { .. }), "{error:?}");
+    for schema in [listed.clone(), json!({"const": ["a"], "prefixItems": [true]})] {
+        let error = refusal(&schema);
+        assert!(matches!(error, SchemaError::OpenArray { .. }), "{schema}: {error:?}");
+    }
     compiled(&with(listed.clone(), "items", json!(false)));
     compiled(&with(listed, "items", json!({"type": "string"})));
 }
@@ -195,6 +199,30 @@ fn only_a_key_schema_needs_no_type() {
         );
         assert_eq!(place(&error), pointer, "{schema}");
     }
+}
+
+#[skuld::test]
+fn typed_object_or_array_left_open() {
+    for kinds in [json!("object"), json!(["null", "object"])] {
+        let schema = json!({"type": kinds});
+        let error = refusal(&schema);
+        assert!(matches!(error, SchemaError::OpenObject { .. }), "{schema}: {error:?}");
+        compiled(&with(schema, "additionalProperties", json!(true)));
+    }
+    for kinds in [json!("array"), json!(["string", "array"])] {
+        let schema = json!({"type": kinds});
+        let error = refusal(&schema);
+        assert!(matches!(error, SchemaError::OpenArray { .. }), "{schema}: {error:?}");
+        compiled(&with(schema, "items", json!(true)));
+    }
+    // The values are written out.
+    compiled(&json!({"type": "object", "const": {"a": 1}}));
+    compiled(&json!({"type": "object", "enum": [{}]}));
+    compiled(&json!({"type": "array", "const": [1]}));
+    compiled(&json!({"type": "array", "enum": [[]]}));
+    // Anything.
+    compiled(&json!(true));
+    compiled(&json!({}));
 }
 
 #[skuld::test]
@@ -334,6 +362,8 @@ fn every_position_is_walked() {
         json!({"nope": 1}),
         json!({"type": "object", "properties": {"a": true}}),
         json!({"type": "array", "prefixItems": [true]}),
+        json!({"type": "object"}),
+        json!({"type": "array"}),
         json!({"$ref": "https://example.com/s"}),
         json!({"type": "string", "pattern": "a"}),
     ];
