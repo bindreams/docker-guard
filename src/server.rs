@@ -140,9 +140,12 @@ impl<D: Docker> Proxy<D> {
         let has_request = AtomicBool::new(false);
         let last_flush = LastFlush::default();
         let service = service_fn(|request| {
-            has_request.store(true, Ordering::Relaxed);
             let reply = self.reply(request);
-            async { reply.await.map(|response| response.map(|body| last_flush.body(body))) }
+            async {
+                // Not before this runs: hyper drops it unpolled if the client has left by then.
+                has_request.store(true, Ordering::Relaxed);
+                reply.await.map(|response| response.map(|body| last_flush.body(body)))
+            }
         });
         let mut connection = http1::Builder::new()
             .keep_alive(false)

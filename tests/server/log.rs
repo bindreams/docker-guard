@@ -168,7 +168,11 @@ async fn log_of_connections() {
     client.shutdown().await.unwrap();
     read_to_end(&mut client).await;
     read_to_end(&mut proxy.send(HALF_A_HEAD).await).await;
-    assert_eq!(shapes(&proxy.log), [connection.clone(), connection]);
+    // A whole request whose client has left before the proxy looks at it: hyper drops it.
+    let mut client = proxy.send(GET_VERSION).await;
+    client.shutdown().await.unwrap();
+    read_to_end(&mut client).await;
+    assert_eq!(shapes(&proxy.log), [connection.clone(), connection.clone(), connection]);
 }
 
 #[skuld::test]

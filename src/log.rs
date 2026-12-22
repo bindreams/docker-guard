@@ -27,7 +27,7 @@ pub(crate) enum Event<'a> {
         /// Counts requests from 1.
         id: u64,
         method: &'a str,
-        /// As received.
+        /// As received, up to a `#`, where the `http` crate cuts a target.
         path: &'a str,
         /// `None` when the query cannot be read.
         query_keys: Option<Vec<&'a str>>,

@@ -29,7 +29,8 @@ const EHOSTUNREACH: i32 = 113;
 
 pub fn accept_outcome(error: &io::Error) -> AcceptOutcome {
     match error.raw_os_error() {
-        Some(ENOMEM | ENFILE | EMFILE | ENOBUFS) => AcceptOutcome::WaitForRoom,
+        Some(EMFILE) => AcceptOutcome::WaitForRoom,
+        Some(ENOMEM | ENFILE | ENOBUFS) => AcceptOutcome::WaitForMachine,
         Some(ENONET | EPROTO | ENOPROTOOPT | EOPNOTSUPP | ENETDOWN | ENETUNREACH | EHOSTDOWN | EHOSTUNREACH) => {
             AcceptOutcome::Retry
         }

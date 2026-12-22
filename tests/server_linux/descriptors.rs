@@ -64,6 +64,23 @@ async fn out_of_descriptors_waits_for_any_connection() {
     assert_eq!(arrivals.calls(), [false, true]);
 }
 
+/// Another process can end a shortage of the whole machine, so the open connection does not have to end first.
+#[skuld::test]
+async fn a_shortage_of_the_machine_passes() {
+    tokio::time::pause();
+    // `ENOMEM`, `ENFILE` and `ENOBUFS`.
+    for number in [12, 23, 105] {
+        let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
+        let start = tokio::time::Instant::now();
+        let _held = proxy.arrivals.connect();
+        proxy.arrivals.fail(io::Error::from_raw_os_error(number));
+        let raw = proxy::exchange(proxy.arrivals.connect(), GET_INFO).await;
+        assert_eq!(proxy::Reply::parse(&raw).status, 403);
+        // Long before the held connection is cut off for sending nothing.
+        assert_eq!(start.elapsed().as_secs(), 1, "{number}");
+    }
+}
+
 /// The connection that ended while `accept` was waiting has made room.
 #[skuld::test]
 async fn out_of_descriptors_after_one_has_ended() {

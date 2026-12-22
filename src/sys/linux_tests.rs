@@ -5,9 +5,14 @@ use super::*;
 #[skuld::test]
 fn accept_outcomes() {
     // The numbers are those of `asm-generic/errno-base.h` and `asm-generic/errno.h`.
-    for (name, number) in [("ENOMEM", 12), ("ENFILE", 23), ("EMFILE", 24), ("ENOBUFS", 105)] {
+    for (name, number, expected) in [
+        ("EMFILE", 24, AcceptOutcome::WaitForRoom),
+        ("ENOMEM", 12, AcceptOutcome::WaitForMachine),
+        ("ENFILE", 23, AcceptOutcome::WaitForMachine),
+        ("ENOBUFS", 105, AcceptOutcome::WaitForMachine),
+    ] {
         let error = io::Error::from_raw_os_error(number);
-        assert_eq!(accept_outcome(&error), AcceptOutcome::WaitForRoom, "{name}: {error}");
+        assert_eq!(accept_outcome(&error), expected, "{name}: {error}");
     }
     for (name, number) in [
         ("ENONET", 64),

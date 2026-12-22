@@ -2,12 +2,16 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
 use crate::sys;
+
+/// Between two tries of `accept` while the machine is short of something. Nothing tells when that ends.
+const MACHINE_PAUSE: Duration = Duration::from_secs(1);
 
 /// Where connections come from.
 pub trait Listener: Send + 'static {
@@ -30,8 +34,11 @@ impl Listener for TcpListener {
 pub enum AcceptOutcome {
     /// It concerns one connection: accept the next.
     Retry,
-    /// The machine is out of something that an open connection holds: accept again when one has ended.
+    /// The process has no file descriptor left: accept again when an open connection has ended.
     WaitForRoom,
+    /// The machine is short of something. An open connection may hold it, and so may another process: accept again when
+    /// one has ended, and also after a while.
+    WaitForMachine,
     /// The listener does not work.
     Fatal,
 }
@@ -79,6 +86,13 @@ impl Connections {
         let reached = counts.wait_for(|counts| counts.ended != before || counts.open == 0);
         reached.await.is_ok_and(|counts| counts.ended != before)
     }
+
+    /// Like [`Connections::end_since`], but waits [`MACHINE_PAUSE`] at most, and that long is `true` too.
+    async fn end_since_or_pause(&self, before: u64) -> bool {
+        tokio::time::timeout(MACHINE_PAUSE, self.end_since(before))
+            .await
+            .unwrap_or(true)
+    }
 }
 
 impl Drop for OpenConnection {
@@ -113,7 +127,8 @@ where
             Err(error) => match sys::accept_outcome(&error) {
                 AcceptOutcome::Retry => {}
                 AcceptOutcome::WaitForRoom if open.end_since(ended).await => {}
-                AcceptOutcome::WaitForRoom | AcceptOutcome::Fatal => return error,
+                AcceptOutcome::WaitForMachine if open.end_since_or_pause(ended).await => {}
+                AcceptOutcome::WaitForRoom | AcceptOutcome::WaitForMachine | AcceptOutcome::Fatal => return error,
             },
         }
     }
