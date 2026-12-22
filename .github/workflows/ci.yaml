@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+# `rust-toolchain.toml` selects the compiler, rustfmt and clippy; rustup installs them at the first `cargo`.
+
+jobs:
+  # `lint` and `test` run on Linux and on Windows: `src/sys/linux.rs` and the Linux-only tests are built on one,
+  # `src/sys/other.rs` on the other.
+  lint:
+    name: Lint (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+  # On Linux the tests use the runner's Docker.
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Cache cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Run tests
+        shell: bash
+        run: |
+          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/test.log"
+
+          # The harness reports a test whose requirement is unmet as ignored, and passes.
+          if grep -E '[1-9][0-9]* ignored' "$RUNNER_TEMP/test.log"; then
+            echo "::error::a test was ignored"
+            exit 1
+          fi
+
+  traefik:
+    name: Traefik
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Run Traefik against the image
+        run: tests/traefik/run.sh
+
+  audit:
+    name: Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: cargo-audit@0.23.0
+
+      - name: Audit the dependencies
+        run: cargo audit
+
+  fuzz:
+    name: Fuzz
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # `cargo fuzz` needs nightly; `+nightly` overrides `rust-toolchain.toml`.
+      - name: Install nightly Rust
+        run: rustup toolchain install nightly --profile minimal
+
+      - name: Install cargo-fuzz
+        run: cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Fuzz the reading of a request
+        run: cargo +nightly fuzz run request -- -max_total_time=120
+
+      # The shipped policies are the seeds: from nothing, few inputs get past the top level of the file.
+      - name: Fuzz the loading of a policy
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p fuzz/corpus/policy
+          cargo +nightly fuzz run policy fuzz/corpus/policy policies -- -max_total_time=120
