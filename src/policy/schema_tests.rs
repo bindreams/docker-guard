@@ -483,10 +483,11 @@ fn assert_passes(schema: &Value, document: &Value) {
     }
 }
 
+/// The places a schema miss names: in the document, and in the schema.
 #[track_caller]
-fn assert_schema_miss(schema: &Value, document: &Value) -> Box<jsonschema::ValidationError<'static>> {
+fn assert_schema_miss(schema: &Value, document: &Value) -> (String, String) {
     match compiled(schema).check(document) {
-        Err(DocumentMiss::Schema(error)) => error,
+        Err(DocumentMiss::Schema { document, schema }) => (document.to_string(), schema.to_string()),
         other => panic!("{schema} {document}: expected Schema, got {other:?}"),
     }
 }
@@ -503,8 +504,12 @@ fn assert_case_variant(schema: &Value, document: &Value, key: &str, declared: &s
 
 #[skuld::test]
 fn schema_miss() {
-    let error = assert_schema_miss(&valid(), &json!({}));
-    assert_eq!(error.instance_path().as_str(), "");
+    let places = |document, schema: &str| (String::from(document), schema.to_owned());
+    assert_eq!(assert_schema_miss(&valid(), &json!({})), places("", "/required"));
+    assert_eq!(
+        assert_schema_miss(&valid(), &json!({"Image": "y"})),
+        places("/Image", "/properties/Image/const")
+    );
     assert_passes(&valid(), &json!({"Image": "x"}));
 }
 
@@ -557,19 +562,23 @@ fn declared_spelling_passes() {
 
 #[skuld::test]
 fn a_miss_shows_no_value() {
-    let schema = json!({
+    let schema = compiled(&json!({
         "type": "object",
         "additionalProperties": false,
         "properties": {"Env": {"type": "array", "items": {"type": "string", "pattern": "^A=.*$"}}},
-    });
-    let miss = compiled(&schema)
-        .check(&json!({"Env": ["SECRET=hunter2"]}))
-        .expect_err("a miss");
-    assert_eq!(
-        miss.to_string(),
-        "does not satisfy the schema at `#/properties/Env/items/pattern`"
-    );
-    assert!(std::error::Error::source(&miss).is_none());
+    }));
+    for (document, place) in [
+        (json!({"Env": ["SECRET=hunter2"]}), "/properties/Env/items/pattern"),
+        (json!({"Env": "hunter2"}), "/properties/Env/type"),
+        (json!({"Cmd": "hunter2"}), "/additionalProperties"),
+        (json!("hunter2"), "/type"),
+    ] {
+        let miss = schema.check(&document).expect_err("a miss");
+        assert_eq!(miss.to_string(), format!("does not satisfy the schema at `#{place}`"));
+        let debugged = format!("{miss:?}");
+        assert!(!debugged.contains("hunter2"), "{debugged}");
+        assert!(std::error::Error::source(&miss).is_none());
+    }
 }
 
 /// Unicode digits are the `regex` crate's reading of `\d`; ECMA 262 means `0` to `9`.

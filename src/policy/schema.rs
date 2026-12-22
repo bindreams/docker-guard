@@ -69,12 +69,13 @@ pub enum SchemaError {
     Validator(#[source] Box<ValidationError<'static>>),
 }
 
-/// Why a document does not satisfy a [`Schema`]. Its text shows none of the document's values.
+/// Why a document does not satisfy a [`Schema`]. It holds none of the document's values.
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentMiss {
-    /// The error holds the values it refuses, so it is not the source of this one.
-    #[error("does not satisfy the schema at `#{}`", .0.schema_path())]
-    Schema(Box<ValidationError<'static>>),
+    /// The JSON pointers of the refused place in the document and of the keyword in the schema that refused it. The
+    /// validator's own error holds the refused value, so it is not kept.
+    #[error("does not satisfy the schema at `#{schema}`")]
+    Schema { document: Location, schema: Location },
     /// Go would read `key` as `declared`.
     #[error("key {key:?} differs only in case from {declared:?}")]
     CaseVariant { key: String, declared: String },
@@ -120,9 +121,10 @@ impl Schema {
     /// case from a name the schema declares anywhere.
     pub fn check(&self, document: &Value) -> Result<(), DocumentMiss> {
         self.check_keys(document)?;
-        self.validator
-            .validate(document)
-            .map_err(|error| DocumentMiss::Schema(Box::new(error.to_owned())))
+        self.validator.validate(document).map_err(|error| DocumentMiss::Schema {
+            document: error.instance_path().clone(),
+            schema: error.schema_path().clone(),
+        })
     }
 
     fn check_keys(&self, value: &Value) -> Result<(), DocumentMiss> {
