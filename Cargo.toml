@@ -20,6 +20,9 @@ harness = false
 
 [dependencies]
 percent-encoding = "2.3"
+serde = "1"
+# `float_roundtrip`: a float is read as Go reads it, as the nearest 64-bit float.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
 
 [dev-dependencies]
