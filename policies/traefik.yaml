@@ -1,0 +1,26 @@
+listen: tcp://0.0.0.0:2375
+min-api-version: "1.40"            # the oldest version Traefik's Docker client speaks
+allow:
+  - method: [GET, HEAD]
+    path: /_ping
+  - GET /version
+  - method: GET
+    path: /events
+    query:
+      filters: { json-schema: { const: { type: { container: true } } } }
+  - method: GET
+    path: /containers/json
+    query:
+      all: "1"
+  - method: GET
+    path: /containers/{id}/json
+    params:
+      id: { wildcard: "*" }
+    reply:
+      keep:
+        Id: true
+        Name: true
+        State: { Status: true, Health: { Status: true } }
+        Config: { Labels: true }
+        HostConfig: { NetworkMode: true }
+        NetworkSettings: true
