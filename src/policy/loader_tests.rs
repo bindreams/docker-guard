@@ -431,15 +431,31 @@ fn matcher_errors() {
     refuses!(rule("true"), at, LoadErrorKind::Unquoted);
     refuses!(rule("[a]"), at, LoadErrorKind::NotAMatcher);
     refuses!(rule(""), at, LoadErrorKind::NotAMatcher);
-    refuses!(rule("{literal: 1}"), at, LoadErrorKind::Unquoted);
-    refuses!(rule("{regex: '('}"), at, LoadErrorKind::Regex(_));
-    refuses!(rule("{regex: 'a)|(.*'}"), at, LoadErrorKind::Regex(_));
+    refuses!(
+        rule("{literal: 1}"),
+        "allow[0].params.id.literal",
+        LoadErrorKind::Unquoted
+    );
+    refuses!(
+        rule("{regex: '('}"),
+        "allow[0].params.id.regex",
+        LoadErrorKind::Regex(_)
+    );
+    refuses!(
+        rule("{regex: 'a)|(.*'}"),
+        "allow[0].params.id.regex",
+        LoadErrorKind::Regex(_)
+    );
     // Valid alone; anchored, the comment swallows the closing bracket.
-    refuses!(rule("{regex: '(?x)a # comment'}"), at, LoadErrorKind::Regex(_));
+    refuses!(
+        rule("{regex: '(?x)a # comment'}"),
+        "allow[0].params.id.regex",
+        LoadErrorKind::Regex(_)
+    );
     refuses!(rule("{wildcard: a, required: false}"), at, LoadErrorKind::UnknownKey { key } if key == "required");
     refuses!(
         one_rule("{method: GET, path: /a, query: {q: {literal: a, required: 'false'}}}"),
-        "allow[0].query.q",
+        "allow[0].query.q.required",
         LoadErrorKind::NotABool
     );
     refuses!(
@@ -460,9 +476,14 @@ fn object_matcher_errors() {
             LoadErrorKind::NotBuilt { feature: named } if named.contains(feature)
         );
     }
-    refuses!(rule("{container: {name: x}}"), at, LoadErrorKind::UnknownKey { key } if key == "name");
-    refuses!(rule("{container: {}}"), at, LoadErrorKind::Lacks { key: "labels" });
-    refuses!(rule("{container: x}"), at, LoadErrorKind::NotAMapping);
+    let container = "allow[0].params.id.container";
+    refuses!(rule("{container: {name: x}}"), container, LoadErrorKind::UnknownKey { key } if key == "name");
+    refuses!(
+        rule("{container: {}}"),
+        container,
+        LoadErrorKind::Lacks { key: "labels" }
+    );
+    refuses!(rule("{container: x}"), container, LoadErrorKind::NotAMapping);
     let label = "allow[0].params.id.container.labels.a";
     for value in ["{container: {}}", "{json-schema: {}}", "{network: {}}"] {
         refuses!(
@@ -472,6 +493,11 @@ fn object_matcher_errors() {
         );
     }
     refuses!(rule("{container: {labels: {a: 1}}}"), label, LoadErrorKind::Unquoted);
+    refuses!(
+        rule("{container: {labels: {a: {literal: 1}}}}"),
+        "allow[0].params.id.container.labels.a.literal",
+        LoadErrorKind::Unquoted
+    );
     refuses!(
         one_rule("{method: GET, path: '/{id...}', params: {id: {container: {labels: {}}}}}"),
         "allow[0].params.id",

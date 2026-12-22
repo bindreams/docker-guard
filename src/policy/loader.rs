@@ -267,11 +267,15 @@ fn method(text: &str) -> Result<Method, LoadErrorKind> {
     Method::from_bytes(text.as_bytes()).map_err(|_| LoadErrorKind::BadMethod)
 }
 
-/// The one family a matcher names and what it says there. A string is short for `literal`. Where `required` is legal,
-/// it is taken from beside the family.
-fn family<'a>(value: &'a Value, at: &str, mut required: Option<&mut bool>) -> Result<(&'a str, &'a Value), LoadError> {
+/// The one family a matcher names, what it says there, and the place of that. A string is short for `literal`. Where
+/// `required` is legal, it is taken from beside the family.
+fn family<'a>(
+    value: &'a Value,
+    at: &str,
+    mut required: Option<&mut bool>,
+) -> Result<(&'a str, &'a Value, String), LoadError> {
     let entries = match value {
-        Value::String(_) => return Ok(("literal", value)),
+        Value::String(_) => return Ok(("literal", value, at.to_owned())),
         Value::Mapping(_) => mapping(value, at)?,
         Value::Bool(_) | Value::Number(_) => return Err(fault(at, LoadErrorKind::Unquoted)),
         _ => return Err(fault(at, LoadErrorKind::NotAMatcher)),
@@ -279,56 +283,56 @@ fn family<'a>(value: &'a Value, at: &str, mut required: Option<&mut bool>) -> Re
     let mut found = None;
     for (key, value) in entries {
         match (key, &mut required) {
-            ("required", Some(required)) => **required = boolean(value, at)?,
+            ("required", Some(required)) => **required = boolean(value, &child(at, key))?,
             ("required", None) => return Err(unknown_key(at, key)),
             _ if found.replace((key, value)).is_some() => return Err(fault(at, LoadErrorKind::NotAMatcher)),
             _ => {}
         }
     }
-    found.ok_or_else(|| fault(at, LoadErrorKind::NotAMatcher))
+    let (family, value) = found.ok_or_else(|| fault(at, LoadErrorKind::NotAMatcher))?;
+    Ok((family, value, child(at, family)))
 }
 
-/// A matcher of the text family.
-fn text_matcher(family: &str, value: &Value, at: &str) -> Result<TextMatcher, LoadError> {
-    let written = string(value, at)?;
-    let compiled = match family {
-        "literal" => return Ok(TextMatcher::Literal(written.to_owned())),
-        "regex" => TextMatcher::regex(written),
-        "wildcard" => TextMatcher::wildcard(written),
+/// A matcher of the text family. `at` is the matcher's place, `value_at` that of `value`.
+fn text_matcher(family: &str, value: &Value, at: &str, value_at: &str) -> Result<TextMatcher, LoadError> {
+    let compile = match family {
+        "literal" => return Ok(TextMatcher::Literal(string(value, value_at)?.to_owned())),
+        "regex" => TextMatcher::regex,
+        "wildcard" => TextMatcher::wildcard,
         _ => return Err(unknown_key(at, family)),
     };
-    compiled.map_err(|source| fault(at, LoadErrorKind::Regex(Box::new(source))))
+    compile(string(value, value_at)?).map_err(|source| fault(value_at, LoadErrorKind::Regex(Box::new(source))))
 }
 
 fn matcher(value: &Value, at: &str, required: Option<&mut bool>) -> Result<Matcher, LoadError> {
-    let (family, value) = family(value, at, required)?;
+    let (family, value, value_at) = family(value, at, required)?;
     let not_built = |feature| Err(fault(at, LoadErrorKind::NotBuilt { feature }));
     match family {
-        "json-schema" => Ok(Matcher::Document(schema(value, &child(at, family))?)),
-        "container" => Ok(Matcher::Container(container(value, at)?)),
+        "json-schema" => Ok(Matcher::Document(schema(value, &value_at)?)),
+        "container" => Ok(Matcher::Container(container(value, &value_at)?)),
         "network" => not_built("the `network` matcher"),
         "image" => not_built("the `image` matcher"),
         "exec" => not_built("the `exec` matcher"),
-        _ => text_matcher(family, value, at).map(Matcher::Text),
+        _ => text_matcher(family, value, at, &value_at).map(Matcher::Text),
     }
 }
 
-/// What `container:` holds. `at` is the matcher's place.
+/// What `container:` holds.
 fn container(value: &Value, at: &str) -> Result<ContainerMatcher, LoadError> {
     let mut labels = None;
     for (key, value) in mapping(value, at)? {
         if key != "labels" {
             return Err(unknown_key(at, key));
         }
-        let at = child(&child(at, "container"), key);
+        let at = child(at, key);
         let read = mapping(value, &at)?.into_iter().map(|(name, value)| {
             let at = child(&at, name);
-            let (family, value) = family(value, &at, None)?;
+            let (family, value, value_at) = family(value, &at, None)?;
             // Nothing is forwarded for a label, so only its text can be asked about.
             if matches!(family, "json-schema" | "container" | "network" | "image" | "exec") {
                 return Err(fault(&at, LoadErrorKind::NotText));
             }
-            Ok((name.to_owned(), text_matcher(family, value, &at)?))
+            Ok((name.to_owned(), text_matcher(family, value, &at, &value_at)?))
         });
         labels = Some(read.collect::<Result<_, LoadError>>()?);
     }
