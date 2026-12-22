@@ -11,6 +11,7 @@ use hyper::body::{Body, Bytes, Frame};
 use hyper::header::{CONTENT_LENGTH, CONTENT_TYPE, HeaderValue};
 use hyper::http::response::Parts;
 use hyper::{Response, StatusCode};
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 
 use crate::docker::{AnswerFault, DockerError, ReplyBody};
@@ -107,7 +108,7 @@ pub async fn pass(reply: Response<ReplyBody>, keep: Option<Arc<KeepTree>>, on_cu
     head.headers.remove(CONTENT_LENGTH);
     let mut documents = Documents::new(body);
     let first = poll_fn(|context| documents.poll_next(context)).await;
-    let reduced = if head.status.is_success() {
+    let reduced = if head.status.is_success() || head.status == StatusCode::NOT_MODIFIED {
         reduce_success(first, documents, keep, on_cut)
     } else {
         head.headers.insert(CONTENT_TYPE, JSON);
@@ -261,20 +262,23 @@ impl Documents {
             .take_while(|byte| is_space(byte))
             .count();
         let rest = &self.buffer[self.start..];
-        let mut stream = serde_json::Deserializer::from_slice(rest).into_iter::<Value>();
-        let (document, length) = match stream.next() {
+        // This runs again for each chunk of a document, so it builds no value until the document is whole.
+        let mut stream = serde_json::Deserializer::from_slice(rest).into_iter::<IgnoredAny>();
+        let (whole, length) = match stream.next() {
             None => return Ok(None),
-            Some(Ok(document)) => (Some(document), stream.byte_offset()),
-            Some(Err(error)) if error.is_eof() && !self.ended => (None, rest.len()),
+            Some(Ok(IgnoredAny)) => (true, stream.byte_offset()),
+            Some(Err(error)) if error.is_eof() && !self.ended => (false, rest.len()),
             Some(Err(error)) => return Err(AnswerFault::NotJson(error)),
         };
         if length > MAX_DOCUMENT {
             return Err(AnswerFault::TooLarge { limit: MAX_DOCUMENT });
         }
-        if document.is_some() {
-            self.start += length;
+        if !whole {
+            return Ok(None);
         }
-        Ok(document)
+        let document = serde_json::from_slice(&rest[..length]).map_err(AnswerFault::NotJson)?;
+        self.start += length;
+        Ok(Some(document))
     }
 }
 

@@ -280,7 +280,8 @@ fn keep_on_an_array() {
 
 #[skuld::test]
 fn keep_on_empty_body() {
-    for (status, chunks) in [(200, &[][..]), (204, &[]), (200, &[" \r\n", "\t"])] {
+    // A 304 answers a start of a container that runs; HTTP gives it no body.
+    for (status, chunks) in [(200, &[][..]), (204, &[]), (304, &[]), (200, &[" \r\n", "\t"])] {
         let mut client = passed(whole(status, &[], chunks), id());
         assert_eq!(client.status(), status);
         client.assert_ends();
