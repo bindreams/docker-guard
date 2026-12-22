@@ -50,6 +50,24 @@ fn check_reports_the_key_path(#[fixture(temp_dir)] dir: &Path) {
     assert!(stderr.contains("missing.yaml"), "{stderr}");
 }
 
+/// 2 is what `health` exits with when no proxy runs.
+#[skuld::test]
+fn a_usage_error_exits_1() {
+    for arguments in [
+        &["health"][..],
+        &["health", "--polcy", "p.yaml"],
+        &["--quiet", "health"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_docker-guard"))
+            .args(arguments)
+            .output()
+            .expect("the binary runs");
+        let stderr = String::from_utf8(output.stderr).expect("UTF-8");
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
+        assert!(stderr.contains("Usage: "), "{arguments:?}: {stderr}");
+    }
+}
+
 fn main() {
     skuld::run_all();
 }

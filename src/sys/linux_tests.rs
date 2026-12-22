@@ -31,3 +31,20 @@ fn accept_outcomes() {
         assert_eq!(accept_outcome(&kind.into()), expected, "{kind}");
     }
 }
+
+/// The queue of a proxy that does not accept is full, so the bound has to end the connect.
+#[skuld::test]
+async fn ask_is_bounded_from_its_connect() {
+    let name = format!("docker-guard/test/{}/full", std::process::id());
+    let _listener = health_listen(&name).unwrap();
+    let mut queued = Vec::new();
+    let full = loop {
+        match UnixStream::connect(format!("\0{name}")).await {
+            Ok(stream) => queued.push(stream),
+            Err(error) => break error,
+        }
+    };
+    assert_eq!(full.kind(), ErrorKind::WouldBlock, "after {}: {full}", queued.len());
+    let asked = health_ask(&name, Duration::from_millis(50));
+    assert!(matches!(asked, Err(HealthAskError::NoAnswer)), "{asked:?}");
+}

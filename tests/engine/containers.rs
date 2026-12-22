@@ -1,15 +1,18 @@
 //! The `container` matcher and the lookup beneath it.
 
-use docker_guard::docker::DockerError;
-use docker_guard::engine::Refusal;
+use std::time::Duration;
+
+use docker_guard::docker::{Docker, DockerError, DockerRequest, ReplyBody};
+use docker_guard::engine::{Decision, Refusal, decide};
 use docker_guard::policy::Policy;
-use hyper::Method;
 use hyper::body::Bytes;
+use hyper::{Method, Response};
 use serde_json::{Value, json};
 
 use super::fake_docker::{Answer, FakeDocker};
 use super::{
-    container, decision, get, json_bytes, outcome, outcome_alone, own_calls, paused, policy, post, reply, sent,
+    OWN_CALL, container, decision, get, json_bytes, outcome, outcome_alone, own_calls, paused, policy, post, reply,
+    sent,
 };
 
 const ID: &str = "4fa6e0f0c6786287e131c3852c58a2e01cc697a68231826813597e4994f1d6e2";
@@ -272,6 +275,28 @@ async fn own_calls_are_bounded() {
     let unfinished = refusal(&policy, open).await;
     assert_eq!(unfinished.status, 502);
     assert!(unfinished.reason.for_log().contains("no answer within 10ms"));
+    dropped.await;
+}
+
+/// Docker whose heads come late. The bodies are the fake's.
+struct LateHead(FakeDocker, Duration);
+
+impl Docker for LateHead {
+    async fn send(&self, request: DockerRequest) -> Result<Response<ReplyBody>, DockerError> {
+        tokio::time::sleep(self.1).await;
+        self.0.send(request).await
+    }
+}
+
+#[skuld::test(runtime = paused)]
+async fn one_bound_covers_the_head_and_the_body() {
+    let policy = start("{}");
+    let (open, _feed, dropped) = Answer::open(200, vec![]);
+    let docker = LateHead(docker(open), OWN_CALL * 3 / 5);
+    let start = tokio::time::Instant::now();
+    let decision = decide(&policy, &post("/containers/web/start"), &docker, OWN_CALL).await;
+    assert_eq!(start.elapsed(), OWN_CALL);
+    assert!(matches!(decision, Decision::Refuse(Refusal { status, .. }) if status == 502));
     dropped.await;
 }
 

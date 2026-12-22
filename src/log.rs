@@ -1,6 +1,7 @@
 //! The log: one JSON object a line.
 
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::sync::Mutex;
 
 use jiff::Timestamp;
@@ -19,6 +20,8 @@ struct Line<'a> {
 #[derive(Serialize)]
 #[serde(tag = "event", rename_all = "kebab-case", rename_all_fields = "kebab-case")]
 pub(crate) enum Event<'a> {
+    /// The proxy is about to serve.
+    Listening { address: SocketAddr },
     /// A request was decided.
     Request {
         /// Counts requests from 1.
@@ -58,6 +61,11 @@ pub(crate) enum Verdict {
 impl Log {
     pub fn new(sink: impl Write + Send + 'static) -> Log {
         Log(Mutex::new(Some(Box::new(sink))))
+    }
+
+    /// Writes that the proxy listens on `address`.
+    pub fn listening(&self, address: SocketAddr) -> io::Result<()> {
+        self.write(&Event::Listening { address })
     }
 
     /// After a write has failed, every later one fails too: the sink may hold a part of a line.

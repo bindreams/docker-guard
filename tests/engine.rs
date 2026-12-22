@@ -11,6 +11,8 @@ use hyper::Method;
 use hyper::body::Bytes;
 use serde_json::{Value, json};
 
+#[path = "support/clock.rs"]
+mod clock;
 #[path = "engine/containers.rs"]
 mod containers;
 #[path = "support/fake_docker.rs"]
@@ -22,18 +24,10 @@ mod policies;
 #[path = "engine/version.rs"]
 mod version;
 
+use clock::paused;
 use fake_docker::{Answer, FakeDocker, Headers};
 
 const OWN_CALL: Duration = Duration::from_millis(10);
-
-/// The clock moves to the next timer when nothing else can run.
-fn paused() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .unwrap()
-}
 
 /// A policy with these entries of `allow`.
 fn policy(rules: &str) -> Policy {

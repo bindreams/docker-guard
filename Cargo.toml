@@ -43,10 +43,25 @@ name = "server_linux"
 path = "tests/server_linux.rs"
 harness = false
 
+[[test]]
+name = "health"
+path = "tests/health.rs"
+harness = false
+
+[[test]]
+name = "process_linux"
+path = "tests/process_linux.rs"
+harness = false
+
+[[test]]
+name = "real_docker"
+path = "tests/real_docker.rs"
+harness = false
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 # Without the time zone database: the log's times are UTC.
 jiff = { version = "1", default-features = false, features = ["std"] }
@@ -58,10 +73,10 @@ serde = { version = "1", features = ["derive"] }
 # `float_roundtrip`: a float is read as Go reads it, as the nearest 64-bit float.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 yaml_serde = "0.10"
 
 [dev-dependencies]
 http-body-util = { version = "0.1", features = ["channel"] }
 skuld = { version = "0.7", features = ["tokio"] }
-tokio = { version = "1", features = ["io-util", "test-util"] }
+tokio = { version = "1", features = ["process", "test-util"] }

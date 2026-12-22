@@ -80,29 +80,39 @@ impl<'a, D: Docker> OwnCalls<'a, D> {
     }
 
     async fn ask(&self, call: OwnCall, method: Method, target: String) -> Result<(Parts, Vec<u8>), Reason> {
-        let request = DockerRequest {
-            method,
-            target,
-            body: None,
-        };
-        let exchange = async {
-            let (head, mut body) = self.docker.send(request).await?.into_parts();
-            let mut bytes = Vec::new();
-            while let Some(frame) = body.frame().await {
-                // Trailers are not read.
-                let Ok(chunk) = frame?.into_data() else { continue };
-                if bytes.len() + chunk.len() > MAX_REPLY {
-                    return Err(DockerError::Unreadable(AnswerFault::TooLarge { limit: MAX_REPLY }));
-                }
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok((head, bytes))
-        };
-        tokio::time::timeout(self.bound, exchange)
-            .await
-            .unwrap_or(Err(DockerError::NoAnswer { bound: self.bound }))
-            .map_err(|error| failed(call, error))
+        let answer = own_call(self.docker, self.bound, method, target).await;
+        answer.map_err(|error| failed(call, error))
     }
+}
+
+/// Sends a request of the proxy's own, without a body, and reads the reply whole. `bound` is for all of it.
+pub(crate) async fn own_call<D: Docker>(
+    docker: &D,
+    bound: Duration,
+    method: Method,
+    target: String,
+) -> Result<(Parts, Vec<u8>), DockerError> {
+    let request = DockerRequest {
+        method,
+        target,
+        body: None,
+    };
+    let exchange = async {
+        let (head, mut body) = docker.send(request).await?.into_parts();
+        let mut bytes = Vec::new();
+        while let Some(frame) = body.frame().await {
+            // Trailers are not read.
+            let Ok(chunk) = frame?.into_data() else { continue };
+            if bytes.len() + chunk.len() > MAX_REPLY {
+                return Err(DockerError::Unreadable(AnswerFault::TooLarge { limit: MAX_REPLY }));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((head, bytes))
+    };
+    tokio::time::timeout(bound, exchange)
+        .await
+        .unwrap_or(Err(DockerError::NoAnswer { bound }))
 }
 
 /// Reads the reply to an inspect.

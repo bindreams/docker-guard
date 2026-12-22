@@ -12,6 +12,8 @@ use docker_guard::server::{Limits, ServeError, serve};
 use hyper::Method;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
+#[path = "support/clock.rs"]
+mod clock;
 #[path = "support/fake_docker.rs"]
 mod fake_docker;
 #[allow(dead_code, reason = "the tests for Linux use the rest")]
@@ -27,6 +29,7 @@ mod replies;
 #[path = "server/requests.rs"]
 mod requests;
 
+use clock::paused;
 use fake_docker::{Answer, FakeDocker, Headers};
 use proxy::{LogBuffer, Proxy, Reply, TRAEFIK, exchange};
 
@@ -58,15 +61,6 @@ const GET_EVENTS: &str =
 /// The same as the proxy writes it.
 const EVENTS: &str = "/events?filters=%7B%22type%22%3A%7B%22container%22%3Atrue%7D%7D";
 const POST_KILL: &str = "POST /containers/x/kill?signal=SIGUSR1 HTTP/1.1\r\nHost: x\r\n\r\n";
-
-/// The clock moves to the next timer when nothing else can run.
-fn paused() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .start_paused(true)
-        .build()
-        .unwrap()
-}
 
 fn answer(status: u16, headers: Headers, body: &'static str) -> Answer {
     let chunks = if body.is_empty() { vec![] } else { vec![body.into()] };

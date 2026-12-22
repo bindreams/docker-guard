@@ -17,6 +17,8 @@ mod reason;
 use draft::{Draft, LookUpOutcome};
 use own_calls::OwnCalls;
 
+pub(crate) use own_calls::own_call;
+
 pub use reason::{Miss, OwnCall, OwnCallFailure, Parameter, Reason, Refusal, RuleMiss, ValueMiss};
 
 /// The body of a client's request.

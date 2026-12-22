@@ -4,6 +4,7 @@ pub mod accept;
 mod causes;
 pub mod docker;
 pub mod engine;
+pub mod health;
 pub mod log;
 pub mod policy;
 pub mod reply;
@@ -12,6 +13,7 @@ pub mod server;
 mod sys;
 
 pub use causes::with_causes;
+pub use sys::stop_signal;
 
 #[cfg(test)]
 fn main() {
