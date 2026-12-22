@@ -33,6 +33,9 @@ pub enum SchemaError {
     },
     #[error("`#{at}`: `$ref` {reference:?} does not point to a schema inside this one")]
     Ref { at: Location, reference: String },
+    /// `jsonschema` takes such a cycle as `true`.
+    #[error("`#{at}`: `$ref` {reference:?} leads back here without stepping into the document")]
+    RefCycle { at: Location, reference: String },
     /// What `jsonschema` refuses in a schema that passed the checks above.
     #[error("`#{}`: not a valid schema", .0.instance_path())]
     Validator(#[source] Box<ValidationError<'static>>),
@@ -77,6 +80,7 @@ impl Schema {
             .build(schema)
             .map_err(|error| SchemaError::Validator(Box::new(error)))?;
         walk.check_refs()?;
+        walk.check_cycles()?;
         Ok(Schema {
             source: schema.clone(),
             validator,
@@ -119,6 +123,9 @@ struct Walk {
     schemas: HashSet<String>,
     /// Each `$ref`, with the pointer of the schema object that holds it.
     refs: Vec<(Location, String)>,
+    /// From a schema object to those it applies to the very value it judges: through `allOf`, `anyOf`, `oneOf`,
+    /// `not` and `$ref`. All by pointer.
+    same_value: HashMap<String, Vec<String>>,
 }
 
 impl Walk {
@@ -145,12 +152,18 @@ impl Walk {
                         self.schema(at.join(keyword.as_str()).join(name.as_str()), inner)?;
                     }
                 }
-                "additionalProperties" | "propertyNames" | "items" | "not" => {
+                "additionalProperties" | "propertyNames" | "items" => {
                     self.schema(at.join(keyword.as_str()), value)?;
                 }
-                "prefixItems" | "allOf" | "anyOf" | "oneOf" => {
+                "prefixItems" => {
                     for (index, inner) in value.as_array().into_iter().flatten().enumerate() {
                         self.schema(at.join(keyword.as_str()).join(index), inner)?;
+                    }
+                }
+                "not" => self.schema_of_same_value(&at, at.join(keyword.as_str()), value)?,
+                "allOf" | "anyOf" | "oneOf" => {
+                    for (index, inner) in value.as_array().into_iter().flatten().enumerate() {
+                        self.schema_of_same_value(&at, at.join(keyword.as_str()).join(index), inner)?;
                     }
                 }
                 "required" => {
@@ -191,19 +204,59 @@ impl Walk {
         Ok(())
     }
 
+    /// Reads the schema at `at`, which the one at `from` applies to the same value.
+    fn schema_of_same_value(&mut self, from: &Location, at: Location, schema: &Value) -> Result<(), SchemaError> {
+        let targets = self.same_value.entry(from.as_str().to_owned()).or_default();
+        targets.push(at.as_str().to_owned());
+        self.schema(at, schema)
+    }
+
     /// Refuses a `$ref` to a place that was not read as a schema: `jsonschema` would take it for one, unchecked.
-    fn check_refs(&self) -> Result<(), SchemaError> {
+    fn check_refs(&mut self) -> Result<(), SchemaError> {
         for (at, reference) in &self.refs {
             // Read as `jsonschema` reads it: the fragment, percent-decoded, is a JSON pointer.
             let pointer = percent_decode_str(&reference[1..]).decode_utf8();
-            if !pointer.is_ok_and(|pointer| self.schemas.contains(&*pointer)) {
+            let Some(pointer) = pointer.ok().filter(|pointer| self.schemas.contains(&**pointer)) else {
                 return Err(SchemaError::Ref {
+                    at: at.clone(),
+                    reference: reference.clone(),
+                });
+            };
+            let targets = self.same_value.entry(at.as_str().to_owned()).or_default();
+            targets.push(pointer.into_owned());
+        }
+        Ok(())
+    }
+
+    /// Refuses a `$ref` cycle that never steps into the document: `jsonschema` takes it as `true`. Run after
+    /// [`Walk::check_refs`].
+    fn check_cycles(&self) -> Result<(), SchemaError> {
+        // Each cycle holds a `$ref`, as the other edges only lead inward.
+        for (at, reference) in &self.refs {
+            if self.leads_back(at.as_str()) {
+                return Err(SchemaError::RefCycle {
                     at: at.clone(),
                     reference: reference.clone(),
                 });
             }
         }
         Ok(())
+    }
+
+    fn leads_back(&self, start: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut next = vec![start];
+        while let Some(schema) = next.pop() {
+            for target in self.same_value.get(schema).into_iter().flatten() {
+                if target == start {
+                    return true;
+                }
+                if seen.insert(target) {
+                    next.push(target);
+                }
+            }
+        }
+        false
     }
 }
 

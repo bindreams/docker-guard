@@ -47,7 +47,8 @@ fn place(error: &SchemaError) -> &str {
         | OpenArray { at }
         | UnanchoredPattern { at, .. }
         | UnsupportedPattern { at, .. }
-        | Ref { at, .. } => at.as_str(),
+        | Ref { at, .. }
+        | RefCycle { at, .. } => at.as_str(),
         Validator(error) => panic!("jsonschema's refusal: {error}"),
     }
 }
@@ -175,8 +176,50 @@ fn ref_to_a_place_that_is_not_a_schema() {
         "#/%24defs/d",
         "#/properties/a%252Fconst",
     ] {
-        let nested = with(document.clone(), "not", json!({"$ref": reference}));
+        let mut nested = document.clone();
+        nested["properties"]["r"] = json!({"$ref": reference});
         compiled(&nested);
+    }
+}
+
+#[skuld::test]
+fn ref_cycle_on_one_value() {
+    let string = json!({"type": "string"});
+    for (schema, pointer) in [
+        (json!({"$ref": "#"}), ""),
+        (
+            json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}),
+            "/$defs/a",
+        ),
+        // Also when nothing refers to the definition.
+        (json!({"$defs": {"a": {"$ref": "#/$defs/a"}}}), "/$defs/a"),
+        (json!({"not": {"$ref": "#"}}), "/not"),
+        (json!({"anyOf": [{"$ref": "#"}, string]}), "/anyOf/0"),
+        (json!({"allOf": [string, {"$ref": "#"}]}), "/allOf/1"),
+        (json!({"oneOf": [{"not": {"$ref": "#"}}]}), "/oneOf/0/not"),
+        (
+            json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/%24defs/a"}}}),
+            "/$defs/a",
+        ),
+    ] {
+        let error = refusal(&schema);
+        assert!(matches!(error, SchemaError::RefCycle { .. }), "{schema}: {error:?}");
+        assert_eq!(place(&error), pointer, "{schema}");
+    }
+}
+
+#[skuld::test]
+fn ref_recursion_into_the_document() {
+    for schema in [
+        json!({"type": "object", "additionalProperties": false, "properties": {"a": {"$ref": "#"}}}),
+        json!({"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#"}]}}),
+        json!({"type": "array", "items": {"$ref": "#"}}),
+        json!({"type": "array", "prefixItems": [{"$ref": "#"}], "items": false}),
+        json!({"type": "object", "additionalProperties": true, "propertyNames": {"$ref": "#"}}),
+        // Two ways to one schema are no cycle.
+        json!({"$defs": {"a": true}, "allOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/a"}]}),
+    ] {
+        compiled(&schema);
     }
 }
 
