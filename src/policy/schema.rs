@@ -1,15 +1,14 @@
 //! A JSON Schema of a policy file, read here before `jsonschema` compiles it, so that it admits no more than it reads
 //! as.
 //!
-//! A schema is `true` (anything), `false`, or an object of supported keywords, at least one of which says which values it
-//! admits: `type`, `const`, `enum`, `$ref`, `allOf`, `anyOf`, `oneOf` or `not`. A kind that `type` admits has its
-//! contents stated (`additionalProperties` for an object, `items` for an array), unless `const` or `enum` writes them
-//! out. A keyword that restricts one kind stands beside a `type` that includes it, or beside `const` or `enum`.
-//! `properties` and `required` stand beside `additionalProperties`, and `prefixItems` beside `items` and `minItems`. A
-//! `$defs` entry is one that a `$ref` uses.
+//! A schema is `true` (anything), `false`, or an object of supported keywords, at least one of which says which values
+//! it admits: `type`, `const`, `enum`, `$ref`, `allOf` or `anyOf`. A kind that `type` admits has its contents stated
+//! (`additionalProperties` for an object, `items` for an array), unless `const` or `enum` writes them out. A keyword
+//! that restricts one kind stands beside a `type` that includes it, or beside `const` or `enum`. `properties` and
+//! `required` stand beside `additionalProperties`, and `prefixItems` beside `items` and `minItems`. A `$defs` entry is
+//! one that a `$ref` uses.
 //!
-//! What is written applies, with two exceptions, both open: a property that is listed and absent passes unless
-//! `required` names it, and under `not` and `oneOf` a narrower schema admits more.
+//! `required` keeps its standard meaning, so a listed property may be absent.
 
 use std::collections::{HashMap, HashSet};
 
@@ -40,7 +39,7 @@ const OF_ONE_KIND: [(&str, &str); 14] = [
 ];
 
 /// The keywords that say which values a schema object admits.
-const ADMITTING: [&str; 8] = ["type", "const", "enum", "$ref", "allOf", "anyOf", "oneOf", "not"];
+const ADMITTING: [&str; 6] = ["type", "const", "enum", "$ref", "allOf", "anyOf"];
 
 /// Why a schema does not load. `at` is the JSON pointer of the schema object at fault.
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +50,10 @@ pub enum SchemaError {
     UnknownKeyword { at: Location, keyword: String },
     #[error("`#{at}`: `x-match` is not built")]
     NotBuilt { at: Location },
+    #[error("`#{at}`: `not` is not supported: a policy lists what it allows, so use `anyOf`, `enum` or `properties`")]
+    Not { at: Location },
+    #[error("`#{at}`: `oneOf` is not supported: a policy lists what it allows, so use `anyOf`, `enum` or `properties`")]
+    OneOf { at: Location },
     #[error("`#{at}`: an object is left open: state `additionalProperties`")]
     OpenObject { at: Location },
     #[error("`#{at}`: an array is left open: state `items`")]
@@ -106,6 +109,8 @@ impl SchemaError {
             NotASchema { at }
             | UnknownKeyword { at, .. }
             | NotBuilt { at }
+            | Not { at }
+            | OneOf { at }
             | OpenObject { at }
             | OpenArray { at }
             | ValuesUnsaid { at }
@@ -208,8 +213,8 @@ struct Walk {
     definitions: Vec<Location>,
     /// Each `$ref`, with the pointer of the schema object that holds it.
     refs: Vec<(Location, String)>,
-    /// From a schema object to those it applies to the very value it judges: through `allOf`, `anyOf`, `oneOf`,
-    /// `not` and `$ref`. All by pointer.
+    /// From a schema object to those it applies to the very value it judges: through `allOf`, `anyOf` and `$ref`. All
+    /// by pointer.
     same_value: HashMap<String, Vec<String>>,
 }
 
@@ -257,10 +262,12 @@ impl Walk {
                         self.schema(at.join(keyword.as_str()).join(index), inner)?;
                     }
                 }
-                "not" => self.schema_of_same_value(&at, at.join(keyword.as_str()), value)?,
-                "allOf" | "anyOf" | "oneOf" => {
+                "allOf" | "anyOf" => {
                     for (index, inner) in value.as_array().into_iter().flatten().enumerate() {
-                        self.schema_of_same_value(&at, at.join(keyword.as_str()).join(index), inner)?;
+                        let place = at.join(keyword.as_str()).join(index);
+                        let targets = self.same_value.entry(at.as_str().to_owned()).or_default();
+                        targets.push(place.as_str().to_owned());
+                        self.schema(place, inner)?;
                     }
                 }
                 "required" => {
@@ -285,6 +292,8 @@ impl Walk {
                 "type" | "const" | "enum" | "minItems" | "maxItems" | "uniqueItems" | "minLength" | "maxLength"
                 | "minimum" | "maximum" | "title" | "description" | "$comment" => {}
                 "x-match" => return Err(SchemaError::NotBuilt { at }),
+                "not" => return Err(SchemaError::Not { at }),
+                "oneOf" => return Err(SchemaError::OneOf { at }),
                 _ => {
                     let keyword = keyword.clone();
                     return Err(SchemaError::UnknownKeyword { at, keyword });
@@ -324,13 +333,6 @@ impl Walk {
             return Err(SchemaError::OptionalPrefix { at, listed });
         }
         Ok(())
-    }
-
-    /// Reads the schema at `at`, which the one at `from` applies to the same value.
-    fn schema_of_same_value(&mut self, from: &Location, at: Location, schema: &Value) -> Result<(), SchemaError> {
-        let targets = self.same_value.entry(from.as_str().to_owned()).or_default();
-        targets.push(at.as_str().to_owned());
-        self.schema(at, schema)
     }
 
     /// Refuses a `$ref` to a place that was not read as a schema: `jsonschema` would take it for one, unchecked.

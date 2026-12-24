@@ -68,6 +68,32 @@ fn unknown_keyword() {
     assert!(matches!(error, SchemaError::NotBuilt { .. }), "{error:?}");
 }
 
+/// A refusal says why, and what to write instead.
+#[track_caller]
+fn assert_says_what_to_write(error: &SchemaError) {
+    let message = error.to_string();
+    let advice = "a policy lists what it allows, so use `anyOf`, `enum` or `properties`";
+    assert!(message.contains(advice), "{message}");
+}
+
+#[skuld::test]
+fn not_is_not_supported() {
+    let schema = with(valid(), "not", json!({"required": ["Privileged"]}));
+    let error = refusal(&schema);
+    assert!(matches!(error, SchemaError::Not { .. }), "{schema}: {error:?}");
+    assert_eq!(place(&error), "", "{schema}");
+    assert_says_what_to_write(&error);
+}
+
+#[skuld::test]
+fn one_of_is_not_supported() {
+    let schema = with(valid(), "oneOf", json!([true]));
+    let error = refusal(&schema);
+    assert!(matches!(error, SchemaError::OneOf { .. }), "{schema}: {error:?}");
+    assert_eq!(place(&error), "", "{schema}");
+    assert_says_what_to_write(&error);
+}
+
 #[skuld::test]
 fn the_pointer_escapes_names() {
     let schema = json!({"type": "object", "additionalProperties": true, "properties": {"a/b~c": {"nope": 1}}});
@@ -246,9 +272,9 @@ fn a_key_schema_states_its_type() {
             with(
                 object.clone(),
                 "propertyNames",
-                json!({"type": "string", "not": {"pattern": "^a$"}}),
+                json!({"type": "string", "anyOf": [{"pattern": "^a$"}]}),
             ),
-            "/propertyNames/not",
+            "/propertyNames/anyOf/0",
         ),
     ] {
         let error = refusal(&schema);
@@ -312,8 +338,6 @@ fn a_schema_says_which_values_it_admits() {
         json!({"$ref": "#/$defs/d", "$defs": {"d": true}}),
         json!({"allOf": [true]}),
         json!({"anyOf": [true]}),
-        json!({"oneOf": [true]}),
-        json!({"not": false}),
     ] {
         compiled(&schema);
     }
@@ -435,7 +459,7 @@ fn two_declared_spellings_do_not_load() {
     // One spelling, written more than once, is one name.
     let mut twice = with(object.clone(), "properties", json!({"Name": true}));
     twice["required"] = json!(["Name"]);
-    twice["not"] = with(object, "required", json!(["Name"]));
+    twice["anyOf"] = json!([with(object, "required", json!(["Name"]))]);
     compiled(&twice);
 }
 
@@ -499,10 +523,9 @@ fn ref_cycle_on_one_value() {
             json!({"type": "string", "$defs": {"a": {"$ref": "#/$defs/a"}}}),
             "/$defs/a",
         ),
-        (json!({"not": {"$ref": "#"}}), "/not"),
         (json!({"anyOf": [{"$ref": "#"}, string]}), "/anyOf/0"),
         (json!({"allOf": [string, {"$ref": "#"}]}), "/allOf/1"),
-        (json!({"oneOf": [{"not": {"$ref": "#"}}]}), "/oneOf/0/not"),
+        (json!({"anyOf": [{"allOf": [{"$ref": "#"}]}]}), "/anyOf/0/allOf/0"),
         (
             json!({"type": "string", "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/%24defs/a"}}}),
             "/$defs/a",
@@ -551,7 +574,7 @@ fn not_a_schema() {
 #[skuld::test]
 fn every_position_is_walked() {
     type Place = fn(Value) -> Value;
-    let positions: [(&str, Place); 11] = [
+    let positions: [(&str, Place); 9] = [
         ("", |s| s),
         (
             "/properties/p",
@@ -567,14 +590,12 @@ fn every_position_is_walked() {
             |s| json!({"type": "object", "additionalProperties": true, "propertyNames": s}),
         ),
         ("/items", |s| json!({"type": "array", "items": s})),
-        ("/not", |s| json!({"not": s})),
         (
             "/prefixItems/0",
             |s| json!({"type": "array", "prefixItems": [s], "items": false, "minItems": 0}),
         ),
         ("/allOf/0", |s| json!({"allOf": [s]})),
         ("/anyOf/0", |s| json!({"anyOf": [s]})),
-        ("/oneOf/0", |s| json!({"oneOf": [s]})),
     ];
     let faults = [
         json!({"nope": 1}),
@@ -617,7 +638,7 @@ fn every_supported_keyword_compiles() {
                 "maxItems": 3,
                 "uniqueItems": true,
             },
-            "d": {"allOf": [true], "anyOf": [true], "oneOf": [true], "not": false},
+            "d": {"allOf": [true], "anyOf": [true]},
         },
         "$defs": {"s": {"type": "string"}},
     }));
@@ -721,12 +742,14 @@ fn case_variant() {
     assert_case_variant(&declares, &json!({"image": "x"}), "image", "Image");
 }
 
-/// A name under `required` is declared too: `not: {required: [..]}` would let another spelling through.
+/// A name under `required` is declared too: in an open object, another spelling beside it would pass, and Go reads
+/// both as one field.
 #[skuld::test]
 fn case_variant_of_a_required_name() {
-    let schema = json!({"not": {"type": "object", "additionalProperties": true, "required": ["Privileged"]}});
-    assert_case_variant(&schema, &json!({"privileged": true}), "privileged", "Privileged");
-    assert_schema_miss(&schema, &json!({"Privileged": true}));
+    let schema = json!({"type": "object", "additionalProperties": true, "required": ["Privileged"]});
+    let both = json!({"Privileged": false, "privileged": true});
+    assert_case_variant(&schema, &both, "privileged", "Privileged");
+    assert_passes(&schema, &json!({"Privileged": false}));
 }
 
 #[skuld::test]
