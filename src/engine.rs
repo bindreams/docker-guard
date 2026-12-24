@@ -141,8 +141,8 @@ fn align<'a>(template: &'a [Segment], mut path: &'a [String]) -> Option<Vec<(&'a
     let mut pairs = Vec::with_capacity(template.len());
     for segment in template {
         let count = match segment {
-            Segment::Many(_) => 1 + extra,
-            Segment::Literal(_) | Segment::One(_) => 1,
+            Segment::Many { .. } => 1 + extra,
+            Segment::Literal(_) | Segment::One { .. } => 1,
         };
         let (taken, rest) = path.split_at(count);
         if let Segment::Literal(literal) = segment

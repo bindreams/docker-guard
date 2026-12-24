@@ -1,5 +1,5 @@
 use super::*;
-use crate::policy::{LoadErrorKind, Matcher, Place, SchemaError, Segment, TextMatcher};
+use crate::policy::{LoadErrorKind, Matcher, Place, Rule, SchemaError, Segment, TextMatcher};
 use hyper::Method;
 
 /// The rules of the Traefik policy (design 8.1) and of Postern's container create (design 8.3), with `x1` for each
@@ -93,6 +93,15 @@ fn one_rule(rule: &str) -> String {
     format!("listen: tcp://0.0.0.0:2375\nallow:\n  - {rule}\n")
 }
 
+/// The matcher of the rule's first placeholder.
+fn first_param(rule: &Rule) -> &Matcher {
+    let matcher = rule.path.segments().iter().find_map(|segment| match segment {
+        Segment::Literal(_) => None,
+        Segment::One { matcher, .. } | Segment::Many { matcher, .. } => Some(matcher),
+    });
+    matcher.expect("a placeholder")
+}
+
 // What loads =====
 
 #[skuld::test]
@@ -117,9 +126,16 @@ fn loads_the_traefik_policy() {
         .path
         .segments()
         .iter()
-        .filter(|segment| matches!(segment, Segment::One(_)))
+        .filter(|segment| matches!(segment, Segment::One { .. }))
         .collect();
-    assert_eq!(one, [&Segment::One("id".into())]);
+    let any = Matcher::Text(TextMatcher::wildcard("*").unwrap());
+    assert_eq!(
+        one,
+        [&Segment::One {
+            name: "id".into(),
+            matcher: any
+        }]
+    );
     assert!(inspect.keep.is_some());
 }
 
@@ -148,7 +164,7 @@ allow:
         kill.query[0].matcher,
         Matcher::Text(TextMatcher::Literal("SIGUSR1".into()))
     );
-    assert!(kill.body.is_none() && kill.keep.is_none() && kill.params.is_empty());
+    assert!(kill.body.is_none() && kill.keep.is_none());
 }
 
 #[skuld::test]
@@ -159,12 +175,12 @@ fn aliases_work() {
          /containers/create\n",
     );
     let policy = loaded(&yaml);
-    let start = &policy.rules[5].params[0].1;
+    let start = first_param(&policy.rules[5]);
     assert!(
         matches!(start, Matcher::Container(container) if container.labels.len() == 2),
         "{start:?}"
     );
-    assert_eq!(start, &policy.rules[6].params[0].1);
+    assert_eq!(start, first_param(&policy.rules[6]));
 }
 
 #[skuld::test]
@@ -177,13 +193,9 @@ fn short_form_is_literal() {
 }
 
 #[skuld::test]
-fn params_and_query_keep_the_files_order() {
-    let policy = loaded(&one_rule(
-        "{method: GET, path: '/{z}/{a}', params: {z: x, a: y}, query: {t: x, b: y}}",
-    ));
-    let params: Vec<_> = policy.rules[0].params.iter().map(|(name, _)| name.as_str()).collect();
+fn query_keeps_the_files_order() {
+    let policy = loaded(&one_rule("{method: GET, path: /a, query: {t: x, b: y}}"));
     let query: Vec<_> = policy.rules[0].query.iter().map(|param| param.name.as_str()).collect();
-    assert_eq!(params, ["z", "a"]);
     assert_eq!(query, ["t", "b"]);
 }
 

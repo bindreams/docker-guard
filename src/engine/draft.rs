@@ -42,7 +42,7 @@ impl<'a> Draft<'a> {
         let mut parts = Vec::new();
         for (segment, values) in path {
             parts.push(Part::Text("/".to_owned()));
-            parts.push(path_part(rule, segment, &values.join("/"))?);
+            parts.push(path_part(segment, &values.join("/"))?);
         }
         query_parts(rule, &request.query, &mut parts)?;
         check_body(rule.body.as_ref(), &request.body)?;
@@ -83,18 +83,12 @@ impl<'a> Draft<'a> {
     }
 }
 
-fn path_part<'a>(rule: &'a Rule, segment: &Segment, value: &str) -> Result<Part<'a>, Miss> {
-    let (name, encoded): (_, fn(&str) -> String) = match segment {
+fn path_part<'a>(segment: &'a Segment, value: &str) -> Result<Part<'a>, Miss> {
+    let (name, matcher, encoded): (_, _, fn(&str) -> String) = match segment {
         Segment::Literal(literal) => return Ok(Part::Text(encode(literal))),
-        Segment::One(name) => (name, encode),
-        Segment::Many(name) => (name, encode_segments),
+        Segment::One { name, matcher } => (name, matcher, encode),
+        Segment::Many { name, matcher } => (name, matcher, encode_segments),
     };
-    let matcher = rule
-        .params
-        .iter()
-        .find_map(|(param, matcher)| (param == name).then_some(matcher));
-    // The loader refuses a placeholder without a matcher.
-    let matcher = matcher.expect("every placeholder has a matcher");
     let parameter = Parameter::Path(name.clone());
     let part = value_part(matcher, &parameter, value, encoded)?;
     // A document can write as an escape what a path segment cannot hold, such as `/`; its serialisation holds the

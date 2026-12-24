@@ -38,8 +38,6 @@ pub struct Policy {
 pub struct Rule {
     pub methods: Vec<Method>,
     pub path: PathTemplate,
-    /// One matcher for each placeholder of the path, in the file's order.
-    pub params: Vec<(String, Matcher)>,
     /// In the file's order. A request may carry no other parameter.
     pub query: Vec<QueryParam>,
     /// `None`: a request with a body does not match.

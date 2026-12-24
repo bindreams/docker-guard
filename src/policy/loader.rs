@@ -7,9 +7,10 @@ use hyper::Method;
 use serde_json::Value as Json;
 use yaml_serde::Value;
 
+use super::path::WrittenPath;
 use super::{
-    BodyRule, ContainerMatcher, DockerAddr, KeepTree, ListenAddr, LoadError, LoadErrorKind, Matcher, PathTemplate,
-    Place, Policy, QueryParam, Rule, Schema, Segment, TextMatcher, yaml,
+    BodyRule, ContainerMatcher, DockerAddr, KeepTree, ListenAddr, LoadError, LoadErrorKind, Matcher, Place, Policy,
+    QueryParam, Rule, Schema, TextMatcher, yaml,
 };
 
 impl Policy {
@@ -153,18 +154,12 @@ fn short_rule(text: &str) -> Result<Rule, LoadErrorKind> {
         return Err(LoadErrorKind::BadShortRule);
     };
     let methods = vec![method(first)?];
-    let path: PathTemplate = second.parse()?;
-    if !path
-        .segments()
-        .iter()
-        .all(|segment| matches!(segment, Segment::Literal(_)))
-    {
-        return Err(LoadErrorKind::BadShortRule);
-    }
+    let path: WrittenPath = second.parse()?;
+    // It has no `params`, so a placeholder would lack its matcher.
+    let path = path.bind(Vec::new()).map_err(|_| LoadErrorKind::BadShortRule)?;
     Ok(Rule {
         methods,
         path,
-        params: Vec::new(),
         query: Vec::new(),
         body: None,
         keep: None,
@@ -178,7 +173,7 @@ fn full_rule(entries: Vec<(&str, &Value)>, at: &str) -> Result<Rule, LoadError> 
         let at_key = child(at, key);
         match key {
             "method" => methods_read = Some(methods(value, &at_key)?),
-            "path" => path = Some(parsed::<PathTemplate>(value, &at_key)?),
+            "path" => path = Some(parsed::<WrittenPath>(value, &at_key)?),
             "params" => {
                 for (name, value) in mapping(value, &at_key)? {
                     params.push((name.to_owned(), matcher(value, &child(&at_key, name), None)?));
@@ -200,42 +195,16 @@ fn full_rule(entries: Vec<(&str, &Value)>, at: &str) -> Result<Rule, LoadError> 
     }
     let methods = methods_read.ok_or_else(|| fault(&child(at, "method"), LoadErrorKind::Missing))?;
     let path = path.ok_or_else(|| fault(&child(at, "path"), LoadErrorKind::Missing))?;
-    check_params(&path, &params, &child(at, "params"))?;
+    let path = path
+        .bind(params)
+        .map_err(|(name, kind)| fault(&child(&child(at, "params"), &name), kind))?;
     Ok(Rule {
         methods,
         path,
-        params,
         query,
         body: body_rule,
         keep,
     })
-}
-
-/// Every placeholder of `path` has its matcher in `params` and every entry names a placeholder.
-fn check_params(path: &PathTemplate, params: &[(String, Matcher)], at: &str) -> Result<(), LoadError> {
-    let mut placeholders: Vec<(&str, bool)> = path
-        .segments()
-        .iter()
-        .filter_map(|segment| match segment {
-            Segment::Literal(_) => None,
-            Segment::One(name) => Some((name.as_str(), false)),
-            Segment::Many(name) => Some((name.as_str(), true)),
-        })
-        .collect();
-    for (name, matcher) in params {
-        let index = placeholders.iter().position(|(placeholder, _)| placeholder == name);
-        let Some(index) = index else {
-            return Err(fault(&child(at, name), LoadErrorKind::UnusedParam));
-        };
-        let (_, many) = placeholders.remove(index);
-        if many && matches!(matcher, Matcher::Container(_)) {
-            return Err(fault(&child(at, name), LoadErrorKind::ContainerOnMultiSegment));
-        }
-    }
-    match placeholders.first() {
-        Some((name, _)) => Err(fault(&child(at, name), LoadErrorKind::Missing)),
-        None => Ok(()),
-    }
 }
 
 /// One method or a list of them.
