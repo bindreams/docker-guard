@@ -446,12 +446,6 @@ fn matcher_errors() {
         "allow[0].params.id.regex",
         LoadErrorKind::Regex(_)
     );
-    // Valid alone; anchored, the comment swallows the closing bracket.
-    refuses!(
-        rule("{regex: '(?x)a # comment'}"),
-        "allow[0].params.id.regex",
-        LoadErrorKind::Regex(_)
-    );
     refuses!(rule("{wildcard: a, required: false}"), at, LoadErrorKind::UnknownKey { key } if key == "required");
     refuses!(
         one_rule("{method: GET, path: /a, query: {q: {literal: a, required: 'false'}}}"),

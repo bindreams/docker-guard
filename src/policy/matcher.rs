@@ -1,5 +1,7 @@
 //! What a rule asks of one string.
 
+use regex_syntax::hir::{Hir, Look};
+
 use super::Schema;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,9 +41,14 @@ impl Eq for Pattern {}
 impl TextMatcher {
     /// `written` as a pattern that must match the whole string.
     pub(super) fn regex(written: &str) -> Result<TextMatcher, regex::Error> {
-        // Valid on its own first: `a)|(.*` would otherwise close the group that anchors it.
-        regex::Regex::new(written)?;
-        let compiled = regex::Regex::new(&format!("^(?:{written})$"))?;
+        // Parsed alone, as `regex` parses it, so `a)|(.*` is refused.
+        let pattern = regex_syntax::parse(written).map_err(|error| regex::Error::Syntax(error.to_string()))?;
+        // Anchored as a tree: text written around the pattern could become part of it, as of a `(?x)` comment.
+        let anchored = Hir::concat(vec![Hir::look(Look::Start), pattern, Hir::look(Look::End)]);
+        let compiled = regex::RegexBuilder::new(&anchored.to_string())
+            // The pattern passed the limit above, and printing it nests it deeper.
+            .nest_limit(u32::MAX)
+            .build()?;
         Ok(TextMatcher::Regex(Pattern {
             written: written.to_owned(),
             compiled,

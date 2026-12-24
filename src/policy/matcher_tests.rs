@@ -16,6 +16,12 @@ fn text_matchers_cover_the_whole_string() {
     check(&alternatives, &["a", "ab"], &["b", "abb"]);
     let multi_line = TextMatcher::regex("(?m)^a$").unwrap();
     check(&multi_line, &["a"], &["a\nb"]);
+    // Its comment runs to the end of the pattern, past anything written after it.
+    let verbose = TextMatcher::regex("(?x)foo # c").unwrap();
+    check(&verbose, &["foo"], &["foo # c", "xfoo", "foox"]);
+    // Near the limit of nesting, which what is compiled exceeds.
+    let nested = format!("{}a{}", "(".repeat(80), "|b)*".repeat(80));
+    check(&TextMatcher::regex(&nested).unwrap(), &["", "ab"], &["c"]);
     let wildcard = TextMatcher::wildcard("a*c").unwrap();
     check(&wildcard, &["ac", "abc", "a/c", "a.c", "a\nc"], &["abcd", "xac", "ab"]);
     check(&TextMatcher::wildcard("a.c").unwrap(), &["a.c"], &["abc"]);
