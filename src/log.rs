@@ -49,7 +49,7 @@ pub(crate) enum Event<'a> {
         status: u16,
         reason: Option<String>,
     },
-    /// A reply ended early, after its head.
+    /// A reply ended early, after its head, or hyper refused to write it.
     Cut { id: u64, reason: String },
     /// A connection failed before it had a request.
     Connection { reason: String },

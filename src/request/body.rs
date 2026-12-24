@@ -7,6 +7,8 @@ use std::fmt;
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
+use crate::with_causes;
+
 /// How many arrays and objects may be inside one another, the outermost included.
 const MAX_DEPTH: usize = 64;
 
@@ -20,6 +22,17 @@ pub enum JsonError {
     EqualKeys { first: String, second: String },
     #[error("nested deeper than {MAX_DEPTH}")]
     TooDeep,
+}
+
+impl JsonError {
+    /// For the log: holds nothing from the document.
+    pub(crate) fn for_log(&self) -> String {
+        match self {
+            // The message quotes two of its keys.
+            JsonError::EqualKeys { .. } => "two keys are equal when case is ignored".to_owned(),
+            JsonError::NotUtf8 | JsonError::Syntax(_) | JsonError::TooDeep => with_causes(self),
+        }
+    }
 }
 
 /// Reads one document. Refuses an object with two keys that [`go_fold`] makes equal, and arrays and objects

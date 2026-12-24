@@ -51,8 +51,7 @@ impl BadRequest {
     /// Holds nothing from the query or the body.
     pub(super) fn for_log(&self) -> String {
         match self {
-            // The cause can quote the document's keys.
-            BadRequest::Json(_) => self.to_string(),
+            BadRequest::Json(error) => format!("{self}: {}", error.for_log()),
             _ => with_causes(self),
         }
     }

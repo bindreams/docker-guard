@@ -136,6 +136,64 @@ async fn log_of_a_cut_stream() {
     assert_eq!(lines[4..], [json!({"event": "cut", "id": 2, "reason": "?"})]);
 }
 
+/// hyper refuses to write some replies. The `reply` line is there by then, and the client does not get what it says.
+#[skuld::test]
+async fn log_of_a_reply_hyper_refuses() {
+    let proxy = Proxy::start(
+        LOOKUPS,
+        FakeDocker::new([(Method::GET, "/version", answer(102, vec![], ""))]),
+    );
+    exchange(proxy.arrivals.connect(), GET_VERSION).await;
+    assert_eq!(
+        shapes(&proxy.log),
+        [
+            allowed("/version", 0),
+            replied(102, Value::Null),
+            json!({"event": "cut", "id": 1, "reason": "?"})
+        ]
+    );
+}
+
+/// Why a document cannot be read, and none of its keys.
+#[skuld::test]
+async fn log_of_unreadable_documents() {
+    const POLICY: &str = r#"
+listen: tcp://0.0.0.0:2375
+allow:
+  - { method: GET, path: /events, query: { filters: { json-schema: true } } }
+"#;
+    let deep = "[".repeat(65);
+    let documents: [(&[u8], &str); 4] = [
+        (b"\"\xff\"", "not UTF-8"),
+        (deep.as_bytes(), "nested deeper than 64"),
+        (b"{", "not valid JSON: EOF while parsing an object at line 1 column 1"),
+        (br#"{"SECRET":1,"secret":2}"#, "two keys are equal when case is ignored"),
+    ];
+    let reason = async |request: Vec<u8>| {
+        let proxy = Proxy::start(POLICY, FakeDocker::new([]));
+        proxy.ask(request).await;
+        proxy.log.lines().pop().unwrap()["reason"].clone()
+    };
+    for (document, why) in documents {
+        let head = format!(
+            "POST /x HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            document.len()
+        );
+        assert_eq!(
+            reason([head.as_bytes(), document].concat()).await,
+            format!("the body cannot be read as JSON: {why}"),
+        );
+        // A query is UTF-8 by the time it is read as JSON.
+        if std::str::from_utf8(document).is_ok() {
+            let value = percent_encoding::percent_encode(document, percent_encoding::NON_ALPHANUMERIC);
+            assert_eq!(
+                reason(get(&format!("/events?filters={value}")).into_bytes()).await,
+                format!("no rule allows this: rule 0: query parameter `filters` cannot be read as JSON: {why}"),
+            );
+        }
+    }
+}
+
 #[skuld::test]
 async fn log_of_accept_errors() {
     let proxy = Proxy::start(LOOKUPS, FakeDocker::new([version()]));
@@ -346,6 +404,7 @@ allow:
         (get("/events?filters=%7B%22a%22%3A%22SECRET%22%7D"), 403),
         (get("/events?filters=SECRET"), 403),
         (get("/logs?of=SECRET"), 404),
+        (get("/events?filters=%7B%22SECRET%22%3A1%2C%22secret%22%3A2%7D"), 403),
     ];
     let count = requests.len();
     for (request, status) in requests {

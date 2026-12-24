@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use http_body_util::BodyExt;
+use http_body_util::{BodyExt, LengthLimitError, Limited};
+use hyper::body::Bytes;
 use hyper::http::response::Parts;
 use hyper::{Method, StatusCode};
 use serde_json::{Map, Value};
@@ -79,7 +80,7 @@ impl<'a, D: Docker> OwnCalls<'a, D> {
             .map_err(|fault| unreadable(call, fault))
     }
 
-    async fn ask(&self, call: OwnCall, method: Method, target: String) -> Result<(Parts, Vec<u8>), Reason> {
+    async fn ask(&self, call: OwnCall, method: Method, target: String) -> Result<(Parts, Bytes), Reason> {
         let answer = own_call(self.docker, self.bound, method, target).await;
         answer.map_err(|error| failed(call, error))
     }
@@ -91,24 +92,20 @@ pub(crate) async fn own_call<D: Docker>(
     bound: Duration,
     method: Method,
     target: String,
-) -> Result<(Parts, Vec<u8>), DockerError> {
+) -> Result<(Parts, Bytes), DockerError> {
     let request = DockerRequest {
         method,
         target,
         body: None,
     };
     let exchange = async {
-        let (head, mut body) = docker.send(request).await?.into_parts();
-        let mut bytes = Vec::new();
-        while let Some(frame) = body.frame().await {
-            // Trailers are not read.
-            let Ok(chunk) = frame?.into_data() else { continue };
-            if bytes.len() + chunk.len() > MAX_REPLY {
-                return Err(DockerError::Unreadable(AnswerFault::TooLarge { limit: MAX_REPLY }));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        Ok((head, bytes))
+        let (head, body) = docker.send(request).await?.into_parts();
+        let body = Limited::new(body, MAX_REPLY).collect().await;
+        let body = body.map_err(|error| match error.downcast::<LengthLimitError>() {
+            Ok(_) => DockerError::Unreadable(AnswerFault::TooLarge { limit: MAX_REPLY }),
+            Err(error) => *error.downcast().expect("`Limited` passes on the body's own errors"),
+        })?;
+        Ok((head, body.to_bytes()))
     };
     tokio::time::timeout(bound, exchange)
         .await

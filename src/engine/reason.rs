@@ -178,7 +178,7 @@ impl ValueMiss {
             (ValueMiss::Text { value }, Reader::Client) => format!("does not match: {value:?}"),
             (ValueMiss::Text { .. }, Reader::Log) => "does not match".to_owned(),
             (ValueMiss::Json(error), Reader::Client) => format!("cannot be read as JSON: {error}"),
-            (ValueMiss::Json(_), Reader::Log) => "cannot be read as JSON".to_owned(),
+            (ValueMiss::Json(error), Reader::Log) => format!("cannot be read as JSON: {}", error.for_log()),
             (ValueMiss::Document(miss), _) => format!("is refused: {}", document_text(miss, reader)),
             (ValueMiss::DocumentNotAPath, _) => "holds a document that changes the path".to_owned(),
             (ValueMiss::NotAContainerName, _) => "names no container".to_owned(),

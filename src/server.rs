@@ -1,8 +1,9 @@
 //! Serving clients over HTTP.
 
+use std::error::Error as _;
 use std::io;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use hyper::body::Incoming;
@@ -17,7 +18,7 @@ use crate::docker::{Docker, DockerRequest};
 use crate::engine::{ClientRequest, Decision, Reason, decide};
 use crate::log::{Event, Log, Verdict};
 use crate::policy::{KeepTree, Policy};
-use crate::reply::{self, ClientBody, ClientReply, CutReport};
+use crate::reply::{self, ClientBody, ClientReply, CutReport, ReplyError};
 use crate::request::Query;
 use crate::with_causes;
 
@@ -132,6 +133,13 @@ impl Journal {
     }
 }
 
+/// Whether an error of hyper's is one of the proxy's own, which the log has already, or cannot take.
+fn reported(error: &hyper::Error) -> bool {
+    error
+        .source()
+        .is_some_and(|source| source.is::<ReplyError>() || source.is::<LogFailed>())
+}
+
 struct Proxy<D> {
     policy: Arc<Policy>,
     docker: Arc<D>,
@@ -161,36 +169,44 @@ impl<D: Docker> Proxy<D> {
     where
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let has_request = AtomicBool::new(false);
+        // The number of the connection's request, once it has one.
+        let number = OnceLock::new();
         let last_flush = LastFlush::default();
-        let service = service_fn(|request| {
-            let reply = self.reply(request);
-            async {
-                // Not before this runs: hyper drops it unpolled if the client has left by then.
-                has_request.store(true, Ordering::Relaxed);
-                reply.await.map(|response| response.map(|body| last_flush.body(body)))
-            }
+        let service = service_fn(|request| async {
+            // Not before this runs: hyper drops it unpolled if the client has left by then.
+            let id = *number.get_or_init(|| self.requests.fetch_add(1, Ordering::Relaxed) + 1);
+            let reply = self.reply(id, request).await;
+            reply.map(|response| response.map(|body| last_flush.body(body)))
         });
         let mut connection = http1::Builder::new()
             .keep_alive(false)
             .timer(TokioTimer::new())
             .header_read_timeout(self.limits.client_head)
             .serve_connection(last_flush.io(TokioIo::new(io)), service);
-        // An error after the request is a client that left, a reply that was cut, or a log that failed.
-        if let Err(error) = (&mut connection).await
-            && !has_request.load(Ordering::Relaxed)
-        {
-            let sent_nothing = error.is_timeout() && connection.into_parts().read_buf.is_empty();
-            if !sent_nothing {
-                let reason = with_causes(&error);
-                // Nothing is left to stop here: a failure ends the proxy.
-                let _ = self.journal.write(&Event::Connection { reason });
+        let Err(error) = (&mut connection).await else { return };
+        let event = match number.get() {
+            None => {
+                let sent_nothing = error.is_timeout() && connection.into_parts().read_buf.is_empty();
+                if sent_nothing {
+                    return;
+                }
+                Event::Connection {
+                    reason: with_causes(&error),
+                }
             }
-        }
+            // hyper refuses what the proxy gave it.
+            Some(&id) if error.is_user() && !reported(&error) => Event::Cut {
+                id,
+                reason: with_causes(&error),
+            },
+            // The client has left, or what ended the reply is reported where it arose.
+            Some(_) => return,
+        };
+        // Nothing is left to stop here: a failure ends the proxy.
+        let _ = self.journal.write(&event);
     }
 
-    async fn reply(&self, request: Request<Incoming>) -> Result<Response<ClientBody>, LogFailed> {
-        let id = self.requests.fetch_add(1, Ordering::Relaxed) + 1;
+    async fn reply(&self, id: u64, request: Request<Incoming>) -> Result<Response<ClientBody>, LogFailed> {
         let (head, body) = request.into_parts();
         let query = Query::parse(head.uri.query());
         let query_keys = query.as_ref().ok().map(Query::pairs);
