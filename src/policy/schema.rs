@@ -50,10 +50,11 @@ pub enum SchemaError {
     UnknownKeyword { at: Location, keyword: String },
     #[error("`#{at}`: `x-match` is not built")]
     NotBuilt { at: Location },
-    #[error("`#{at}`: `not` is not supported: a policy lists what it allows, so use `anyOf`, `enum` or `properties`")]
-    Not { at: Location },
-    #[error("`#{at}`: `oneOf` is not supported: a policy lists what it allows, so use `anyOf`, `enum` or `properties`")]
-    OneOf { at: Location },
+    /// `not` or `oneOf`: under either, a narrower schema admits more.
+    #[error(
+        "`#{at}`: `{keyword}` is not supported: a policy lists what it allows, so use `anyOf`, `enum` or `properties`"
+    )]
+    Negation { at: Location, keyword: String },
     #[error("`#{at}`: an object is left open: state `additionalProperties`")]
     OpenObject { at: Location },
     #[error("`#{at}`: an array is left open: state `items`")]
@@ -109,8 +110,7 @@ impl SchemaError {
             NotASchema { at }
             | UnknownKeyword { at, .. }
             | NotBuilt { at }
-            | Not { at }
-            | OneOf { at }
+            | Negation { at, .. }
             | OpenObject { at }
             | OpenArray { at }
             | ValuesUnsaid { at }
@@ -292,8 +292,10 @@ impl Walk {
                 "type" | "const" | "enum" | "minItems" | "maxItems" | "uniqueItems" | "minLength" | "maxLength"
                 | "minimum" | "maximum" | "title" | "description" | "$comment" => {}
                 "x-match" => return Err(SchemaError::NotBuilt { at }),
-                "not" => return Err(SchemaError::Not { at }),
-                "oneOf" => return Err(SchemaError::OneOf { at }),
+                "not" | "oneOf" => {
+                    let keyword = keyword.clone();
+                    return Err(SchemaError::Negation { at, keyword });
+                }
                 _ => {
                     let keyword = keyword.clone();
                     return Err(SchemaError::UnknownKeyword { at, keyword });

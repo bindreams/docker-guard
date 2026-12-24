@@ -544,8 +544,8 @@ fn schema_errors() {
         SchemaError::UnknownKeyword { .. }
     );
     schema_refuses!("{x-match: y}", "", SchemaError::NotBuilt { .. });
-    schema_refuses!("{not: {const: a}}", "", SchemaError::Not { .. });
-    schema_refuses!("{oneOf: [{const: a}]}", "", SchemaError::OneOf { .. });
+    schema_refuses!("{not: {const: a}}", "", SchemaError::Negation { .. });
+    schema_refuses!("{oneOf: [{const: a}]}", "", SchemaError::Negation { .. });
     schema_refuses!("{type: object}", "", SchemaError::OpenObject { .. });
     schema_refuses!("{type: array}", "", SchemaError::OpenArray { .. });
     schema_refuses!("{}", "", SchemaError::ValuesUnsaid { .. });

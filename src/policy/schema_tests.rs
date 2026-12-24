@@ -68,30 +68,17 @@ fn unknown_keyword() {
     assert!(matches!(error, SchemaError::NotBuilt { .. }), "{error:?}");
 }
 
-/// A refusal says why, and what to write instead.
-#[track_caller]
-fn assert_says_what_to_write(error: &SchemaError) {
-    let message = error.to_string();
-    let advice = "a policy lists what it allows, so use `anyOf`, `enum` or `properties`";
-    assert!(message.contains(advice), "{message}");
-}
-
+/// The refusal names the keyword and says what to write instead.
 #[skuld::test]
-fn not_is_not_supported() {
-    let schema = with(valid(), "not", json!({"required": ["Privileged"]}));
-    let error = refusal(&schema);
-    assert!(matches!(error, SchemaError::Not { .. }), "{schema}: {error:?}");
-    assert_eq!(place(&error), "", "{schema}");
-    assert_says_what_to_write(&error);
-}
-
-#[skuld::test]
-fn one_of_is_not_supported() {
-    let schema = with(valid(), "oneOf", json!([true]));
-    let error = refusal(&schema);
-    assert!(matches!(error, SchemaError::OneOf { .. }), "{schema}: {error:?}");
-    assert_eq!(place(&error), "", "{schema}");
-    assert_says_what_to_write(&error);
+fn negation_is_not_supported() {
+    for (keyword, value) in [("not", json!({"required": ["Privileged"]})), ("oneOf", json!([true]))] {
+        let error = refusal(&with(valid(), keyword, value));
+        assert!(matches!(error, SchemaError::Negation { .. }), "{error:?}");
+        assert_eq!(place(&error), "");
+        let message = error.to_string();
+        let advice = format!("`{keyword}` is not supported: a policy lists what it allows, so use `anyOf`");
+        assert!(message.contains(&advice), "{message}");
+    }
 }
 
 #[skuld::test]
