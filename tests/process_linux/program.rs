@@ -66,7 +66,7 @@ pub struct Serve {
     pub child: Child,
     pub address: SocketAddr,
     /// Kept open: the proxy ends when it cannot write its log.
-    _stdout: BufReader<ChildStdout>,
+    stdout: BufReader<ChildStdout>,
 }
 
 impl Serve {
@@ -86,11 +86,15 @@ impl Serve {
         assert!(line["time"].is_string(), "{line}");
         assert_eq!(line.as_object().unwrap().len(), 3, "{line}");
         let address = line["address"].as_str().unwrap().parse().unwrap();
-        Serve {
-            child,
-            address,
-            _stdout: stdout,
-        }
+        Serve { child, address, stdout }
+    }
+
+    /// The next line of the log.
+    pub async fn line(&mut self) -> Value {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).await.unwrap();
+        assert_ne!(line, "", "it ended without a line");
+        serde_json::from_str(&line).unwrap()
     }
 
     pub async fn connect(&self, request: &str) -> TcpStream {

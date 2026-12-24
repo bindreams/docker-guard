@@ -4,29 +4,35 @@ use super::*;
 
 #[skuld::test]
 fn accept_outcomes() {
-    // The numbers are those of `asm-generic/errno-base.h` and `asm-generic/errno.h`.
     for (name, number, expected) in [
-        ("EMFILE", 24, AcceptOutcome::WaitForRoom),
-        ("ENOMEM", 12, AcceptOutcome::WaitForMachine),
-        ("ENFILE", 23, AcceptOutcome::WaitForMachine),
-        ("ENOBUFS", 105, AcceptOutcome::WaitForMachine),
+        ("EMFILE", libc::EMFILE, AcceptOutcome::WaitForRoom),
+        ("ENOMEM", libc::ENOMEM, AcceptOutcome::WaitForMachine),
+        ("ENFILE", libc::ENFILE, AcceptOutcome::WaitForMachine),
+        ("ENOBUFS", libc::ENOBUFS, AcceptOutcome::WaitForMachine),
+        ("ENOSPC", libc::ENOSPC, AcceptOutcome::WaitForMachine),
+        ("EPERM", libc::EPERM, AcceptOutcome::WaitForMachine),
+        ("ENONET", libc::ENONET, AcceptOutcome::Retry),
+        ("EPROTO", libc::EPROTO, AcceptOutcome::Retry),
+        ("ENOPROTOOPT", libc::ENOPROTOOPT, AcceptOutcome::Retry),
+        ("EOPNOTSUPP", libc::EOPNOTSUPP, AcceptOutcome::Retry),
+        ("ENETDOWN", libc::ENETDOWN, AcceptOutcome::Retry),
+        ("ENETUNREACH", libc::ENETUNREACH, AcceptOutcome::Retry),
+        ("EHOSTDOWN", libc::EHOSTDOWN, AcceptOutcome::Retry),
+        ("EHOSTUNREACH", libc::EHOSTUNREACH, AcceptOutcome::Retry),
+        ("ENOSR", libc::ENOSR, AcceptOutcome::Retry),
+        ("ESOCKTNOSUPPORT", libc::ESOCKTNOSUPPORT, AcceptOutcome::Retry),
+        ("EPROTONOSUPPORT", libc::EPROTONOSUPPORT, AcceptOutcome::Retry),
+        ("ETIMEDOUT", libc::ETIMEDOUT, AcceptOutcome::Retry),
+        ("ECONNABORTED", libc::ECONNABORTED, AcceptOutcome::Retry),
+        // The listener itself does not work.
+        ("EBADF", libc::EBADF, AcceptOutcome::Fatal),
+        ("EINVAL", libc::EINVAL, AcceptOutcome::Fatal),
+        ("ENOTSOCK", libc::ENOTSOCK, AcceptOutcome::Fatal),
     ] {
         let error = io::Error::from_raw_os_error(number);
         assert_eq!(accept_outcome(&error), expected, "{name}: {error}");
     }
-    for (name, number) in [
-        ("ENONET", 64),
-        ("EPROTO", 71),
-        ("ENOPROTOOPT", 92),
-        ("EOPNOTSUPP", 95),
-        ("ENETDOWN", 100),
-        ("ENETUNREACH", 101),
-        ("EHOSTDOWN", 112),
-        ("EHOSTUNREACH", 113),
-    ] {
-        let error = io::Error::from_raw_os_error(number);
-        assert_eq!(accept_outcome(&error), AcceptOutcome::Retry, "{name}: {error}");
-    }
+    // Without a number.
     for (kind, expected) in [
         (ErrorKind::ConnectionAborted, AcceptOutcome::Retry),
         (ErrorKind::ConnectionReset, AcceptOutcome::Retry),

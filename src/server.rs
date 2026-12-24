@@ -12,7 +12,7 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::sync::mpsc;
 
-use crate::accept::{Connections, Listener, accept_each};
+use crate::accept::{AcceptReport, Connections, Listener, accept_each};
 use crate::docker::{Docker, DockerRequest};
 use crate::engine::{ClientRequest, Decision, Reason, decide};
 use crate::log::{Event, Log, Verdict};
@@ -60,30 +60,38 @@ pub enum ServeError {
 }
 
 /// Serves the clients `listener` accepts, one request for each connection, until it cannot go on.
-pub async fn serve<D: Docker, L: Listener>(
+///
+/// The accept errors of every loop that shares `open` go to `log`, from this call on.
+pub fn serve<D: Docker, L: Listener>(
     listener: L,
     open: Connections,
     policy: Arc<Policy>,
     docker: Arc<D>,
     limits: Limits,
     log: Log,
-) -> ServeError {
+) -> impl Future<Output = ServeError> + Send {
     let (failure, mut failures) = mpsc::channel(1);
+    let journal = Arc::new(Journal { log, failure });
+    // Not in the future: the other loops of `open` may run before it does.
+    let accepts = Arc::clone(&journal);
+    open.report_to(move |report| accepts.accept(report));
     let proxy = Arc::new(Proxy {
         policy,
         docker,
         limits,
-        journal: Arc::new(Journal { log, failure }),
+        journal,
         requests: AtomicU64::new(0),
     });
-    let accepting = accept_each(listener, open, |io| {
-        let proxy = Arc::clone(&proxy);
-        async move { proxy.serve_connection(io).await }
-    });
-    tokio::select! {
-        biased;
-        Some(error) = failures.recv() => ServeError::Log(error),
-        error = accepting => ServeError::Accept(error),
+    async move {
+        let accepting = accept_each(listener, open, |io| {
+            let proxy = Arc::clone(&proxy);
+            async move { proxy.serve_connection(io).await }
+        });
+        tokio::select! {
+            biased;
+            Some(error) = failures.recv() => ServeError::Log(error),
+            error = accepting => ServeError::Accept(error),
+        }
     }
 }
 
@@ -105,6 +113,22 @@ impl Journal {
             let _ = self.failure.try_send(error);
             LogFailed
         })
+    }
+
+    fn accept(&self, report: AcceptReport<'_>) {
+        let event = match report {
+            AcceptReport::Failed(error) => Event::AcceptFailed {
+                reason: error.to_string(),
+            },
+            AcceptReport::Paused(error) => Event::AcceptPaused {
+                reason: error.to_string(),
+            },
+            AcceptReport::Resumed(error) => Event::AcceptResumed {
+                reason: error.to_string(),
+            },
+        };
+        // Nothing is left to stop here: a failure ends the proxy.
+        let _ = self.write(&event);
     }
 }
 

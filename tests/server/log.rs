@@ -137,6 +137,27 @@ async fn log_of_a_cut_stream() {
 }
 
 #[skuld::test]
+async fn log_of_accept_errors() {
+    let proxy = Proxy::start(LOOKUPS, FakeDocker::new([version()]));
+    // Errors of one connection: each is told.
+    proxy.arrivals.fail(io::ErrorKind::ConnectionAborted.into());
+    proxy.arrivals.fail(io::ErrorKind::ConnectionReset.into());
+    assert_eq!(proxy.ask(GET_VERSION).await.status, 200);
+    let mut lines = proxy.log.lines();
+    for line in &mut lines {
+        line.as_object_mut().unwrap().remove("time").expect("a time");
+    }
+    assert_eq!(
+        lines[..2],
+        [
+            json!({"event": "accept-failed", "reason": "connection aborted"}),
+            json!({"event": "accept-failed", "reason": "connection reset"}),
+        ]
+    );
+    assert_eq!(lines[2]["event"], "request");
+}
+
+#[skuld::test]
 async fn log_of_query_keys() {
     let proxy = Proxy::start(LOOKUPS, FakeDocker::new([]));
     for (query, keys) in [

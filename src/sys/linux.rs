@@ -12,28 +12,27 @@ use tokio::signal::unix::{SignalKind, signal};
 use crate::accept::{AcceptOutcome, Listener};
 use crate::health::HealthAskError;
 
-const ENOMEM: i32 = 12;
-const ENFILE: i32 = 23;
-const EMFILE: i32 = 24;
-const ENOBUFS: i32 = 105;
-
-// Errors of the network on the new connection, which accept(2) says to retry after.
-const ENONET: i32 = 64;
-const EPROTO: i32 = 71;
-const ENOPROTOOPT: i32 = 92;
-const EOPNOTSUPP: i32 = 95;
-const ENETDOWN: i32 = 100;
-const ENETUNREACH: i32 = 101;
-const EHOSTDOWN: i32 = 112;
-const EHOSTUNREACH: i32 = 113;
-
 pub fn accept_outcome(error: &io::Error) -> AcceptOutcome {
     match error.raw_os_error() {
-        Some(EMFILE) => AcceptOutcome::WaitForRoom,
-        Some(ENOMEM | ENFILE | ENOBUFS) => AcceptOutcome::WaitForMachine,
-        Some(ENONET | EPROTO | ENOPROTOOPT | EOPNOTSUPP | ENETDOWN | ENETUNREACH | EHOSTDOWN | EHOSTUNREACH) => {
-            AcceptOutcome::Retry
-        }
+        Some(libc::EMFILE) => AcceptOutcome::WaitForRoom,
+        // `ENOSPC` is from `epoll_ctl`, which tokio calls for the new connection: the user has no watch left.
+        // `EPERM` is a firewall's or a security module's, and may last: a retry at once would spin.
+        Some(libc::ENOMEM | libc::ENFILE | libc::ENOBUFS | libc::ENOSPC | libc::EPERM) => AcceptOutcome::WaitForMachine,
+        // Errors of the network on the new connection, which accept(2) says to retry after.
+        Some(
+            libc::ENONET
+            | libc::EPROTO
+            | libc::ENOPROTOOPT
+            | libc::EOPNOTSUPP
+            | libc::ENETDOWN
+            | libc::ENETUNREACH
+            | libc::EHOSTDOWN
+            | libc::EHOSTUNREACH
+            | libc::ENOSR
+            | libc::ESOCKTNOSUPPORT
+            | libc::EPROTONOSUPPORT
+            | libc::ETIMEDOUT,
+        ) => AcceptOutcome::Retry,
         _ => AcceptOutcome::of_kind(error.kind()),
     }
 }

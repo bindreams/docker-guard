@@ -3,6 +3,7 @@ use std::path::Path;
 use skuld::temp_dir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::process::Command;
 
 use super::program::{
     Asked, Docker, GET_EVENTS, GET_VERSION, OK, Serve, command, docker_socket, refused, write_policy,
@@ -122,6 +123,34 @@ async fn sigint_ends_it(#[fixture(temp_dir)] dir: &Path) {
     let mut proxy = Serve::start(dir).await;
     let _stream = open_stream(dir, &proxy).await;
     assert_eq!(proxy.signal("INT").await.code(), Some(0));
+}
+
+/// The built binary, out of file descriptors for real.
+#[skuld::test]
+async fn out_of_descriptors_is_logged(#[fixture(temp_dir)] dir: &Path) {
+    let mut limited = Command::new("sh");
+    // Room for the proxy's own descriptors and some connections.
+    limited
+        .arg("-c")
+        .arg(r#"ulimit -n 32 && exec "$0" serve --policy "$1""#);
+    limited.arg(env!("CARGO_BIN_EXE_docker-guard"));
+    limited.arg(write_policy(dir, "127.0.0.1:0")).kill_on_drop(true);
+    let mut proxy = Serve::run(limited).await;
+    let mut held = Vec::new();
+    // Each costs the proxy a descriptor. Those past its limit wait in the listener's queue. Each begins a head, so that
+    // the log tells of it when it leaves.
+    for _ in 0..32 {
+        held.push(proxy.connect("G").await);
+    }
+    let paused = proxy.line().await;
+    assert_eq!(paused["event"], "accept-paused", "{paused}");
+    assert_eq!(paused["reason"], "Too many open files (os error 24)", "{paused}");
+    drop(held);
+    let mut next = proxy.line().await;
+    while next["event"] == "connection" {
+        next = proxy.line().await;
+    }
+    assert_eq!(next["event"], "accept-resumed", "{next}");
 }
 
 #[skuld::test]

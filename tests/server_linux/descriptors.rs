@@ -1,9 +1,15 @@
 //! Running out of file descriptors. The error numbers are Linux's.
 
 use std::io;
+use std::sync::Arc;
+use std::time::Duration;
 
 use docker_guard::accept::accept_each;
+use docker_guard::health::answer;
 use docker_guard::server::ServeError;
+use hyper::Method;
+use serde_json::{Value, json};
+use tokio::io::AsyncReadExt;
 
 #[allow(dead_code, reason = "shared with tests that use more of it")]
 #[path = "../support/fake_docker.rs"]
@@ -14,13 +20,41 @@ mod listener;
 #[path = "../support/proxy.rs"]
 mod proxy;
 
-use fake_docker::FakeDocker;
+use fake_docker::{Answer, FakeDocker};
 use listener::listener;
-use proxy::{Proxy, TRAEFIK};
+use proxy::{LogBuffer, Proxy, TRAEFIK};
 
-/// `EMFILE`: the process has no file descriptor left.
+fn os_error(number: i32) -> io::Error {
+    io::Error::from_raw_os_error(number)
+}
+
+/// The process has no file descriptor left.
 fn out_of_descriptors() -> io::Error {
-    io::Error::from_raw_os_error(24)
+    os_error(libc::EMFILE)
+}
+
+/// The log's lines, without their times; of a request's line only the event.
+fn told(log: &LogBuffer) -> Vec<Value> {
+    let mut lines = log.lines();
+    for line in &mut lines {
+        line.as_object_mut().unwrap().remove("time").expect("a time");
+        if line["event"] == "request" {
+            *line = json!({"event": "request"});
+        }
+    }
+    lines
+}
+
+fn paused(number: i32) -> Value {
+    json!({"event": "accept-paused", "reason": os_error(number).to_string()})
+}
+
+fn resumed(number: i32) -> Value {
+    json!({"event": "accept-resumed", "reason": os_error(number).to_string()})
+}
+
+fn request() -> Value {
+    json!({"event": "request"})
 }
 
 const GET_INFO: &str = "GET /info HTTP/1.1\r\nHost: x\r\n\r\n";
@@ -38,6 +72,10 @@ async fn out_of_descriptors_waits_for_room() {
     let raw = proxy::exchange(second, GET_INFO).await;
     assert_eq!(proxy::Reply::parse(&raw).status, 403);
     assert_eq!(proxy.arrivals.calls()[..3], [false, false, true]);
+    assert_eq!(
+        told(&proxy.log),
+        [paused(libc::EMFILE), resumed(libc::EMFILE), request()]
+    );
 }
 
 #[skuld::test]
@@ -68,24 +106,77 @@ async fn out_of_descriptors_waits_for_any_connection() {
 #[skuld::test]
 async fn a_shortage_of_the_machine_passes() {
     tokio::time::pause();
-    // `ENOMEM`, `ENFILE` and `ENOBUFS`.
     for (number, one_is_open) in [
-        (12, true),
-        (23, true),
-        (105, true),
-        (12, false),
-        (23, false),
-        (105, false),
+        (libc::ENOMEM, true),
+        (libc::ENFILE, true),
+        (libc::ENOBUFS, true),
+        (libc::ENOMEM, false),
+        (libc::ENFILE, false),
+        (libc::ENOBUFS, false),
     ] {
         let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
         let start = tokio::time::Instant::now();
         let _held = one_is_open.then(|| proxy.arrivals.connect());
-        proxy.arrivals.fail(io::Error::from_raw_os_error(number));
+        proxy.arrivals.fail(os_error(number));
         let raw = proxy::exchange(proxy.arrivals.connect(), GET_INFO).await;
         assert_eq!(proxy::Reply::parse(&raw).status, 403);
         // Long before the held connection is cut off for sending nothing.
         assert_eq!(start.elapsed().as_secs(), 1, "{number}, {one_is_open}");
     }
+}
+
+/// One line when a listener stops accepting, however often it tries, and one when it goes on.
+#[skuld::test]
+async fn a_shortage_is_told_at_its_start_and_its_end() {
+    tokio::time::pause();
+    let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
+    for _ in 0..3 {
+        proxy.arrivals.fail(os_error(libc::ENOMEM));
+    }
+    assert_eq!(proxy.ask(GET_INFO).await.status, 403);
+    // The next shortage is told again.
+    proxy.arrivals.fail(os_error(libc::ENFILE));
+    assert_eq!(proxy.ask(GET_INFO).await.status, 403);
+    assert_eq!(
+        told(&proxy.log),
+        [
+            paused(libc::ENOMEM),
+            resumed(libc::ENOMEM),
+            request(),
+            paused(libc::ENFILE),
+            resumed(libc::ENFILE),
+            request(),
+        ]
+    );
+}
+
+/// The listeners of one process share a shortage: it is told when the first meets it and when the last is past it.
+#[skuld::test]
+async fn the_health_listener_shares_the_shortage() {
+    tokio::time::pause();
+    let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
+    let (queue, askers) = listener();
+    let pong = Answer::Reply {
+        status: 200,
+        headers: vec![],
+        chunks: vec![],
+    };
+    let docker = Arc::new(FakeDocker::new([(Method::HEAD, "/_ping", pong)]));
+    tokio::spawn(answer(queue, proxy.open.clone(), docker, Duration::from_secs(10)));
+
+    proxy.arrivals.fail(os_error(libc::ENOMEM));
+    askers.fail(os_error(libc::ENOMEM));
+    let mut line = String::new();
+    askers.connect().read_to_string(&mut line).await.unwrap();
+    assert_eq!(line, "ok\n");
+    // The clients' listener has accepted nothing since.
+    assert_eq!(told(&proxy.log), [paused(libc::ENOMEM)]);
+
+    assert_eq!(proxy.ask(GET_INFO).await.status, 403);
+    assert_eq!(
+        told(&proxy.log),
+        [paused(libc::ENOMEM), resumed(libc::ENOMEM), request()]
+    );
 }
 
 /// The connection that ended while `accept` was waiting has made room.
@@ -102,8 +193,11 @@ async fn out_of_descriptors_after_one_has_ended() {
 async fn out_of_descriptors_with_none_open_is_fatal() {
     let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
     proxy.arrivals.fail(out_of_descriptors());
+    let log = proxy.log.clone();
     match proxy.ended.await.unwrap() {
-        ServeError::Accept(error) => assert_eq!(error.raw_os_error(), Some(24)),
+        ServeError::Accept(error) => assert_eq!(error.raw_os_error(), Some(libc::EMFILE)),
         other => panic!("{other:?}"),
     }
+    // It did not stop for a while, but for good.
+    assert_eq!(told(&log), [] as [Value; 0]);
 }

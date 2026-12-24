@@ -235,6 +235,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "jsonschema",
+ "libc",
  "percent-encoding",
  "regex",
  "regex-syntax",

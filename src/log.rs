@@ -22,6 +22,12 @@ struct Line<'a> {
 pub(crate) enum Event<'a> {
     /// The proxy is about to serve.
     Listening { address: SocketAddr },
+    /// `accept` failed for one connection.
+    AcceptFailed { reason: String },
+    /// A listener has to wait before it can accept, and none did.
+    AcceptPaused { reason: String },
+    /// No listener waits any more. The reason is that of the `accept-paused` line.
+    AcceptResumed { reason: String },
     /// A request was decided.
     Request {
         /// Counts requests from 1.
