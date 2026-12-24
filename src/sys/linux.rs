@@ -15,9 +15,7 @@ use crate::health::HealthAskError;
 pub fn accept_outcome(error: &io::Error) -> AcceptOutcome {
     match error.raw_os_error() {
         Some(libc::EMFILE) => AcceptOutcome::WaitForRoom,
-        // `ENOSPC` is from `epoll_ctl`, which tokio calls for the new connection: the user has no watch left.
-        // `EPERM` is a firewall's or a security module's, and may last: a retry at once would spin.
-        Some(libc::ENOMEM | libc::ENFILE | libc::ENOBUFS | libc::ENOSPC | libc::EPERM) => AcceptOutcome::WaitForMachine,
+        Some(libc::EBADF | libc::EINVAL | libc::ENOTSOCK) => AcceptOutcome::Fatal,
         // Errors of the network on the new connection, which accept(2) says to retry after.
         Some(
             libc::ENONET
@@ -27,12 +25,10 @@ pub fn accept_outcome(error: &io::Error) -> AcceptOutcome {
             | libc::ENETDOWN
             | libc::ENETUNREACH
             | libc::EHOSTDOWN
-            | libc::EHOSTUNREACH
-            | libc::ENOSR
-            | libc::ESOCKTNOSUPPORT
-            | libc::EPROTONOSUPPORT
-            | libc::ETIMEDOUT,
+            | libc::EHOSTUNREACH,
         ) => AcceptOutcome::Retry,
+        // Among the rest: a shortage of memory or of open files; `EPERM`, a firewall's or a security module's; `ENOSPC`,
+        // from the `epoll_ctl` that tokio calls for the new connection, when the user has no watch left.
         _ => AcceptOutcome::of_kind(error.kind()),
     }
 }

@@ -308,13 +308,6 @@ async fn accept_errors() {
     for mut client in [first, second] {
         assert_version_reply(&Reply::parse(&read_to_end(&mut client).await));
     }
-
-    let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
-    proxy.arrivals.fail(io::ErrorKind::PermissionDenied.into());
-    match proxy.ended.await.unwrap() {
-        ServeError::Accept(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
-        other => panic!("{other:?}"),
-    }
 }
 
 fn main() {

@@ -11,6 +11,8 @@ fn accept_outcomes() {
         ("ENOBUFS", libc::ENOBUFS, AcceptOutcome::WaitForMachine),
         ("ENOSPC", libc::ENOSPC, AcceptOutcome::WaitForMachine),
         ("EPERM", libc::EPERM, AcceptOutcome::WaitForMachine),
+        // One that nothing here names.
+        ("EIO", libc::EIO, AcceptOutcome::WaitForMachine),
         ("ENONET", libc::ENONET, AcceptOutcome::Retry),
         ("EPROTO", libc::EPROTO, AcceptOutcome::Retry),
         ("ENOPROTOOPT", libc::ENOPROTOOPT, AcceptOutcome::Retry),
@@ -19,10 +21,6 @@ fn accept_outcomes() {
         ("ENETUNREACH", libc::ENETUNREACH, AcceptOutcome::Retry),
         ("EHOSTDOWN", libc::EHOSTDOWN, AcceptOutcome::Retry),
         ("EHOSTUNREACH", libc::EHOSTUNREACH, AcceptOutcome::Retry),
-        ("ENOSR", libc::ENOSR, AcceptOutcome::Retry),
-        ("ESOCKTNOSUPPORT", libc::ESOCKTNOSUPPORT, AcceptOutcome::Retry),
-        ("EPROTONOSUPPORT", libc::EPROTONOSUPPORT, AcceptOutcome::Retry),
-        ("ETIMEDOUT", libc::ETIMEDOUT, AcceptOutcome::Retry),
         ("ECONNABORTED", libc::ECONNABORTED, AcceptOutcome::Retry),
         // The listener itself does not work.
         ("EBADF", libc::EBADF, AcceptOutcome::Fatal),
@@ -37,7 +35,7 @@ fn accept_outcomes() {
         (ErrorKind::ConnectionAborted, AcceptOutcome::Retry),
         (ErrorKind::ConnectionReset, AcceptOutcome::Retry),
         (ErrorKind::Interrupted, AcceptOutcome::Retry),
-        (ErrorKind::PermissionDenied, AcceptOutcome::Fatal),
+        (ErrorKind::PermissionDenied, AcceptOutcome::WaitForMachine),
     ] {
         assert_eq!(accept_outcome(&kind.into()), expected, "{kind}");
     }

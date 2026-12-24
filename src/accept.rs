@@ -36,10 +36,9 @@ pub enum AcceptOutcome {
     Retry,
     /// The process has no file descriptor left: accept again when an open connection has ended.
     WaitForRoom,
-    /// The machine is short of something that another process may hold, or a firewall or a security module says no:
-    /// accept again after a while.
+    /// The reason is out of the proxy's hands, or unknown: accept again after a while.
     WaitForMachine,
-    /// The listener does not work.
+    /// The listener is not one that can work.
     Fatal,
 }
 
@@ -50,7 +49,7 @@ impl AcceptOutcome {
             io::ErrorKind::ConnectionAborted | io::ErrorKind::ConnectionReset | io::ErrorKind::Interrupted => {
                 AcceptOutcome::Retry
             }
-            _ => AcceptOutcome::Fatal,
+            _ => AcceptOutcome::WaitForMachine,
         }
     }
 }
@@ -60,9 +59,9 @@ impl AcceptOutcome {
 pub(crate) enum AcceptReport<'a> {
     /// An error of one connection.
     Failed(&'a io::Error),
-    /// A loop has to wait before it can accept, and none did.
+    /// A loop has to wait before it can accept, and none did, or not for this error.
     Paused(&'a io::Error),
-    /// No loop waits any more. Holds the error that [`AcceptReport::Paused`] did.
+    /// No loop waits any more. Holds the error of the last [`AcceptReport::Paused`].
     Resumed(&'a io::Error),
 }
 
@@ -92,9 +91,17 @@ struct Counts {
 
 /// While any loop waits before it can accept.
 struct Pause {
+    /// The one last told.
     error: io::Error,
     /// How many loops wait.
     loops: usize,
+}
+
+/// What tells one error of `accept` from another.
+type ErrorId = (Option<i32>, io::ErrorKind);
+
+fn id(error: &io::Error) -> ErrorId {
+    (error.raw_os_error(), error.kind())
 }
 
 /// Counts a connection as open until dropped.
@@ -113,12 +120,23 @@ impl Connections {
         }
     }
 
-    /// One more loop waits.
-    fn pause(&self, error: io::Error) {
+    /// A loop waits because of `error`. `waits_for` is that loop's own: the error it already waits for, if it does.
+    fn pause(&self, error: io::Error, waits_for: &mut Option<ErrorId>) {
+        let before = waits_for.replace(id(&error));
+        // Compared with the loop's own error, so that two loops with different ones are not told in turn for ever.
+        if before == *waits_for {
+            return;
+        }
         // The reports are made under the lock, so they come in the order of what they tell.
         let mut pause = self.0.pause.lock().unwrap_or_else(PoisonError::into_inner);
         match &mut *pause {
-            Some(pause) => pause.loops += 1,
+            Some(pause) => {
+                pause.loops += usize::from(before.is_none());
+                if id(&pause.error) != id(&error) {
+                    self.report(AcceptReport::Paused(&error));
+                    pause.error = error;
+                }
+            }
             None => {
                 self.report(AcceptReport::Paused(&error));
                 *pause = Some(Pause { error, loops: 1 });
@@ -179,14 +197,13 @@ where
     F: Fn(L::Io) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    // Whether this loop is one of those that wait.
-    let mut waits = false;
+    let mut waits_for = None;
     loop {
         // Read before `accept`, so that a connection that ends between its error and the wait is not missed.
         let ended = open.ended();
         match listener.accept().await {
             Ok(io) => {
-                if std::mem::take(&mut waits) {
+                if waits_for.take().is_some() {
                     open.resume();
                 }
                 let connection = open.open();
@@ -200,18 +217,15 @@ where
             Err(error) => match sys::accept_outcome(&error) {
                 AcceptOutcome::Retry => open.report(AcceptReport::Failed(&error)),
                 AcceptOutcome::WaitForRoom if open.can_end_since(ended) => {
-                    if !std::mem::replace(&mut waits, true) {
-                        open.pause(error);
-                    }
+                    open.pause(error, &mut waits_for);
                     open.end_since(ended).await;
                 }
-                AcceptOutcome::WaitForMachine => {
-                    if !std::mem::replace(&mut waits, true) {
-                        open.pause(error);
-                    }
+                // Without a connection whose end would make room, a raised limit may.
+                AcceptOutcome::WaitForRoom | AcceptOutcome::WaitForMachine => {
+                    open.pause(error, &mut waits_for);
                     tokio::time::sleep(MACHINE_PAUSE).await;
                 }
-                AcceptOutcome::WaitForRoom | AcceptOutcome::Fatal => return error,
+                AcceptOutcome::Fatal => return error,
             },
         }
     }

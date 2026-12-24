@@ -189,15 +189,59 @@ async fn out_of_descriptors_after_one_has_ended() {
     assert_eq!(proxy.ask(GET_INFO).await.status, 403);
 }
 
+/// Nothing of the proxy's own can make room, but a raised limit can.
 #[skuld::test]
-async fn out_of_descriptors_with_none_open_is_fatal() {
+async fn out_of_descriptors_with_none_open_waits() {
+    tokio::time::pause();
     let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
+    let start = tokio::time::Instant::now();
     proxy.arrivals.fail(out_of_descriptors());
-    let log = proxy.log.clone();
+    assert_eq!(proxy.ask(GET_INFO).await.status, 403);
+    assert_eq!(start.elapsed().as_secs(), 1);
+    assert_eq!(
+        told(&proxy.log),
+        [paused(libc::EMFILE), resumed(libc::EMFILE), request()]
+    );
+}
+
+/// The log names what stops the listener now, not what stopped it first.
+#[skuld::test]
+async fn another_error_during_a_pause_is_told() {
+    tokio::time::pause();
+    let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
+    for number in [libc::ENOMEM, libc::EIO, libc::EIO] {
+        proxy.arrivals.fail(os_error(number));
+    }
+    assert_eq!(proxy.ask(GET_INFO).await.status, 403);
+    assert_eq!(
+        told(&proxy.log),
+        [paused(libc::ENOMEM), paused(libc::EIO), resumed(libc::EIO), request()]
+    );
+}
+
+/// Two listeners that wait for different reasons do not take turns in the log.
+#[skuld::test]
+async fn different_errors_of_two_listeners_are_told_once() {
+    tokio::time::pause();
+    let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
+    let (queue, others) = listener();
+    tokio::spawn(accept_each(queue, proxy.open.clone(), |_| async {}));
+    for _ in 0..3 {
+        proxy.arrivals.fail(os_error(libc::ENOMEM));
+        others.fail(os_error(libc::ENFILE));
+    }
+    assert_eq!(proxy.ask(GET_INFO).await.status, 403);
+    let lines = told(&proxy.log);
+    let pauses = lines.iter().filter(|line| line["event"] == "accept-paused");
+    assert_eq!(pauses.count(), 2, "{lines:?}");
+}
+
+#[skuld::test]
+async fn a_broken_listener_ends_the_proxy() {
+    let proxy = Proxy::start(TRAEFIK, FakeDocker::new([]));
+    proxy.arrivals.fail(os_error(libc::EBADF));
     match proxy.ended.await.unwrap() {
-        ServeError::Accept(error) => assert_eq!(error.raw_os_error(), Some(libc::EMFILE)),
+        ServeError::Accept(error) => assert_eq!(error.raw_os_error(), Some(libc::EBADF)),
         other => panic!("{other:?}"),
     }
-    // It did not stop for a while, but for good.
-    assert_eq!(told(&log), [] as [Value; 0]);
 }
