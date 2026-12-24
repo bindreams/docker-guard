@@ -14,7 +14,7 @@ fn tree(written: Value) -> KeepTree {
 
 #[skuld::test]
 fn keeps_named_fields() {
-    // Traefik's tree, spec 8.1.
+    // The tree of `policies/traefik.yaml`.
     let keep = tree(json!({
         "Id": true,
         "Name": true,

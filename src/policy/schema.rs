@@ -373,7 +373,7 @@ impl Walk {
     }
 
     /// Refuses a `$defs` entry that no `$ref` points to: it reads as a restriction and is none. A `$ref` into an entry
-    /// applies only the part it points to, so it is no use of the entry. A `$ref` counts once no unused entry holds it. `refs` is what [`Walk::check_refs`] returns.
+    /// applies only the part it points to, so it is no use of the entry. A `$ref` counts once no unused entry holds it.
     fn check_definitions(&self, refs: &[(Location, String)]) -> Result<(), SchemaError> {
         let holds = |entry: &Location, pointer: &str| {
             let rest = pointer.strip_prefix(entry.as_str());

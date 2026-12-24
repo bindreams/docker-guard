@@ -12,7 +12,6 @@ pub struct LoadError {
     pub kind: LoadErrorKind,
 }
 
-/// The place and what is wrong there. What is beneath that is the source.
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: {}", self.at, self.kind)

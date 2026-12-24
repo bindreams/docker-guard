@@ -31,7 +31,6 @@ pub enum Body {
     NotJson,
 }
 
-/// What a client asked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClientRequest {
     pub method: Method,

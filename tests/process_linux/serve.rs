@@ -41,7 +41,6 @@ async fn sends_only_its_own_headers(#[fixture(temp_dir)] dir: &Path) {
     }
 }
 
-/// Review Focus 2.
 #[skuld::test]
 async fn docker_away_and_back(#[fixture(temp_dir)] dir: &Path) {
     let proxy = Serve::start(dir).await;
@@ -97,7 +96,6 @@ async fn open_stream(dir: &Path, proxy: &Serve) -> (TcpStream, Asked) {
     (client, asked)
 }
 
-/// Review Focus 1.
 #[skuld::test]
 async fn closing_a_stream_closes_dockers_connection(#[fixture(temp_dir)] dir: &Path) {
     let proxy = Serve::start(dir).await;
@@ -106,7 +104,6 @@ async fn closing_a_stream_closes_dockers_connection(#[fixture(temp_dir)] dir: &P
     assert_eq!(asked.stream.read(&mut [0]).await.unwrap(), 0);
 }
 
-/// Review Focus 4.
 #[skuld::test]
 async fn sigterm_ends_it(#[fixture(temp_dir)] dir: &Path) {
     let mut proxy = Serve::start(dir).await;
@@ -117,7 +114,6 @@ async fn sigterm_ends_it(#[fixture(temp_dir)] dir: &Path) {
     assert_eq!(proxy.signal("TERM").await.code(), Some(0));
 }
 
-/// Review Focus 4.
 #[skuld::test]
 async fn sigint_ends_it(#[fixture(temp_dir)] dir: &Path) {
     let mut proxy = Serve::start(dir).await;

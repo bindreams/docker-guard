@@ -203,7 +203,7 @@ async fn docker_failures() {
 
 #[skuld::test]
 async fn forwarded_requests_wait_for_docker() {
-    // The reply's end is what Docker holds back; its head as well, in `client_leaving_drops_dockers`.
+    // Docker holds back the end of the reply.
     let (held, feed, _dropped) = Answer::open(200, vec![]);
     let proxy = Proxy::start(TRAEFIK, FakeDocker::new([(Method::GET, EVENTS, held), version()]));
     let mut waiting = proxy.send(GET_EVENTS).await;
@@ -215,7 +215,6 @@ async fn forwarded_requests_wait_for_docker() {
     assert_eq!((reply.status, reply.body.as_str(), reply.whole), (200, "late", true));
 }
 
-/// Review Focus 1.
 #[skuld::test]
 async fn client_leaving_drops_dockers() {
     let (stream, feed, body_dropped) = Answer::open(200, vec![]);
@@ -245,7 +244,6 @@ fn half_a_body() -> String {
     create("Content-Type: application/json\r\nContent-Length: 13\r\n", r#"{"Imag"#)
 }
 
-/// Review Focus 3.
 #[skuld::test(runtime = paused)]
 async fn stalled_clients_do_not_block_others() {
     let proxy = Proxy::start(WRITES, FakeDocker::new([version()]));
@@ -256,7 +254,6 @@ async fn stalled_clients_do_not_block_others() {
     assert!(is_pending(in_body.read_u8()).await);
 }
 
-/// Review Focus 3.
 #[skuld::test(runtime = paused)]
 async fn stalled_client_is_cut_off() {
     let own = Limits {

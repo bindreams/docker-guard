@@ -5,7 +5,6 @@ edition = "2024"
 description = "A proxy in front of the Docker socket that lets a client make exactly the requests its policy file lists"
 license = "AGPL-3.0-only"
 
-# A `cargo doc` fails on these in the docs it builds.
 [lints.rustdoc]
 broken_intra_doc_links = "deny"
 private_intra_doc_links = "deny"

@@ -61,7 +61,6 @@ pub enum Miss {
     BodyDocument(DocumentMiss),
 }
 
-/// The name of a parameter and where it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Parameter {
     Path(String),

@@ -69,7 +69,6 @@ impl Log {
         Log(Mutex::new(Some(Box::new(sink))))
     }
 
-    /// Writes that the proxy listens on `address`.
     pub fn listening(&self, address: SocketAddr) -> io::Result<()> {
         self.write(&Event::Listening { address })
     }

@@ -16,8 +16,6 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
-# `rust-toolchain.toml` selects the compiler, rustfmt and clippy; rustup installs them at the first `cargo`.
-
 jobs:
   # `lint` and `test` run on Linux and on Windows: `src/sys/linux.rs` and the Linux-only tests are built on one,
   # `src/sys/other.rs` on the other.

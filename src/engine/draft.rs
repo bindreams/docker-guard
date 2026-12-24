@@ -9,7 +9,6 @@ use crate::request::{Query, RequestPath, encode, parse_json};
 /// The target of a request that passed every check of a rule but its lookups.
 pub(super) struct Draft<'a>(Vec<Part<'a>>);
 
-/// A piece of the target.
 enum Part<'a> {
     /// Encoded.
     Text(String),

@@ -149,7 +149,6 @@ struct Proxy<D> {
     requests: AtomicU64,
 }
 
-/// A request that is forwarded: a [`Decision::Forward`].
 struct Forward {
     rule: usize,
     request: DockerRequest,

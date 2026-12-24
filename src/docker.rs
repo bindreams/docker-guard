@@ -30,7 +30,6 @@ pub struct DockerRequest {
 /// The body of Docker's reply, read as it arrives. Dropping it abandons the request.
 pub type ReplyBody = BoxBody<Bytes, DockerError>;
 
-/// Docker's API.
 pub trait Docker: Send + Sync + 'static {
     /// Sends one request. Completes with the head of the reply; dropping the future abandons the request.
     fn send(&self, request: DockerRequest) -> impl Future<Output = Result<Response<ReplyBody>, DockerError>> + Send;

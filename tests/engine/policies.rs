@@ -9,7 +9,7 @@ use serde_json::json;
 use super::fake_docker::FakeDocker;
 use super::{decision, get, outcome, outcome_alone, own_calls, ping, policy, post, reply, request, sent};
 
-/// Gateway's policy for sending Traefik its log-rotation signal (design 8.2).
+/// Gateway's policy for sending Traefik its log-rotation signal.
 fn signal_policy() -> Policy {
     policy(
         "
@@ -28,7 +28,6 @@ fn traefik_policy() -> Policy {
     Policy::parse(&std::fs::read_to_string(file).unwrap()).unwrap()
 }
 
-/// The list of gateway's `test/suite-proxy.sh`, without the paths that are refused before a rule is tried.
 #[skuld::test]
 async fn refuses_without_asking_docker() {
     let policy = signal_policy();
@@ -63,7 +62,7 @@ async fn refuses_without_asking_docker() {
     }
 }
 
-/// What Traefik was measured to send (design 8.1).
+/// What Traefik was measured to send.
 #[skuld::test]
 async fn the_shipped_traefik_policy_allows_traefik() {
     let policy = traefik_policy();

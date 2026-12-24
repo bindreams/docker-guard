@@ -2,8 +2,7 @@ use super::*;
 use crate::policy::{LoadErrorKind, Matcher, Place, Rule, SchemaError, Segment, TextMatcher};
 use hyper::Method;
 
-/// The rules of the Traefik policy (design 8.1) and of Postern's container create (design 8.3), with `x1` for each
-/// `${...}`. Each load-error case changes one place of it.
+/// A policy with every kind of rule, `x1` standing for each `${...}`. Each load-error case changes one place of it.
 const BASE: &str = r#"listen: tcp://0.0.0.0:2375
 min-api-version: "1.40"
 x-ours: &ours
