@@ -27,7 +27,7 @@ pub fn health_listen(_name: &str) -> io::Result<HealthListener> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-pub fn health_ask(_name: &str, _bound: Duration) -> Result<String, HealthAskError> {
+pub fn health_line(_name: &str, _bound: Duration) -> Result<String, HealthAskError> {
     Err(HealthAskError::Io(io::ErrorKind::Unsupported.into()))
 }
 

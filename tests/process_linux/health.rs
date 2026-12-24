@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener as StdListener};
 use std::path::Path;
@@ -64,8 +65,7 @@ async fn health_when_docker_does_not_answer(#[fixture(temp_dir)] dir: &Path) {
     let asked = docker.asked_by(&mut health).await;
     assert_eq!(asked.head, "HEAD /_ping HTTP/1.1\r\nhost: docker");
     let (code, line) = health.await;
-    assert_eq!(code, Some(1), "{line}");
-    assert!(line.contains("answer"), "{line}");
+    assert_eq!((code, line.as_str()), (Some(1), "error: no answer within 10s"));
 }
 
 /// Listens in the proxy's place.
@@ -93,6 +93,22 @@ async fn health_when_the_proxy_closes(#[fixture(temp_dir)] dir: &Path) {
     assert_eq!(code, Some(1), "{line}");
     assert_eq!(line, "the proxy closed the connection without an answer");
     closing.join().unwrap();
+}
+
+/// Something else holds the health socket's name.
+#[skuld::test]
+async fn health_when_the_answer_is_none_of_the_proxys(#[fixture(temp_dir)] dir: &Path) {
+    let policy = write_policy(dir, "127.0.0.1:0");
+    let listener = listen_for_health(&policy);
+    let answering = std::thread::spawn(move || listener.accept().unwrap().0.write_all(b"hello\n").unwrap());
+    assert_eq!(
+        health(&policy).await,
+        (
+            Some(1),
+            r#"the proxy's answer is neither `ok` nor an error: "hello""#.to_owned()
+        )
+    );
+    answering.join().unwrap();
 }
 
 #[skuld::test]

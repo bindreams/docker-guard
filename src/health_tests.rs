@@ -31,3 +31,19 @@ fn the_longest_name_has_107_bytes() {
 fn a_path_without_a_name() {
     assert!(matches!(socket_name(Path::new("")), Err(HealthNameError::Path(_))));
 }
+
+#[skuld::test]
+fn a_report_reads_back_from_its_line() {
+    let failed = HealthReport::Failed("Docker answered 500".into());
+    for (report, line) in [(HealthReport::Ok, "ok"), (failed, "error: Docker answered 500")] {
+        assert_eq!(report.to_string(), line);
+        assert_eq!(line.parse::<HealthReport>().unwrap(), report);
+    }
+    for line in ["", "OK", "ok ", "error:", "hello"] {
+        let read = line.parse::<HealthReport>();
+        assert!(
+            matches!(&read, Err(HealthAskError::Unreadable { line: quoted }) if quoted == line),
+            "{line:?}: {read:?}"
+        );
+    }
+}

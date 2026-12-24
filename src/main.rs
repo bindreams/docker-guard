@@ -9,7 +9,9 @@ use std::sync::Arc;
 use clap::Parser;
 use docker_guard::accept::Connections;
 use docker_guard::docker::SocketDocker;
-use docker_guard::health::{HealthAskError, HealthNameError, answer, health_ask, health_listen, socket_name};
+use docker_guard::health::{
+    HealthAskError, HealthNameError, HealthReport, answer, health_ask, health_listen, socket_name,
+};
 use docker_guard::log::Log;
 use docker_guard::policy::{LoadError, Policy};
 use docker_guard::server::{self, Limits, ServeError};
@@ -150,7 +152,13 @@ fn health(file: &Path) -> ExitCode {
         Err(error) => return health_outcome(1, &with_causes(&error)),
     };
     match answer {
-        Ok(line) => health_outcome(if line == "ok" { 0 } else { 1 }, &line),
+        Ok(report) => {
+            let code = match report {
+                HealthReport::Ok => 0,
+                HealthReport::Failed(_) => 1,
+            };
+            health_outcome(code, &report.to_string())
+        }
         Err(HealthAskError::NotRunning) => health_outcome(2, &format!("no proxy is running for {}", file.display())),
         Err(HealthAskError::NoAnswer) => {
             health_outcome(1, &format!("the proxy did not answer within {} s", bound.as_secs()))

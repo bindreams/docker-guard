@@ -56,6 +56,6 @@ async fn ask_is_bounded_from_its_connect() {
         }
     };
     assert_eq!(full.kind(), ErrorKind::WouldBlock, "after {}: {full}", queued.len());
-    let asked = health_ask(&name, Duration::from_millis(50));
+    let asked = health_line(&name, Duration::from_millis(50));
     assert!(matches!(asked, Err(HealthAskError::NoAnswer)), "{asked:?}");
 }

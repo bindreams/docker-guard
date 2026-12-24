@@ -1,7 +1,9 @@
 //! The `health` command's question to the running proxy, and the proxy's answer.
 
+use std::fmt;
 use std::io;
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,9 +12,9 @@ use tokio::io::AsyncWriteExt;
 
 use crate::accept::{Connections, Listener, accept_each};
 use crate::docker::Docker;
-use crate::{engine, with_causes};
+use crate::{engine, sys, with_causes};
 
-pub use crate::sys::{HealthListener, health_ask, health_listen};
+pub use crate::sys::{HealthListener, health_listen};
 
 /// The longest name Linux allows an abstract socket.
 const MAX_NAME: usize = 107;
@@ -38,8 +40,52 @@ pub enum HealthAskError {
     NoAnswer,
     #[error("the proxy closed the connection without an answer")]
     Closed,
+    #[error("the proxy's answer is neither `ok` nor an error: {line:?}")]
+    Unreadable { line: String },
     #[error("cannot ask the proxy")]
     Io(#[from] io::Error),
+}
+
+/// What the running proxy answers: one line, written and read here.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HealthReport {
+    /// Docker answers.
+    Ok,
+    /// Docker does not answer as it should. Holds why.
+    Failed(String),
+}
+
+/// Before the cause on the line of a [`HealthReport::Failed`].
+const FAILED: &str = "error: ";
+
+/// The line, without its end.
+impl fmt::Display for HealthReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HealthReport::Ok => f.write_str("ok"),
+            HealthReport::Failed(cause) => write!(f, "{FAILED}{cause}"),
+        }
+    }
+}
+
+impl FromStr for HealthReport {
+    type Err = HealthAskError;
+
+    /// The only error is [`HealthAskError::Unreadable`].
+    fn from_str(line: &str) -> Result<HealthReport, HealthAskError> {
+        if line == "ok" {
+            return Ok(HealthReport::Ok);
+        }
+        let cause = line.strip_prefix(FAILED);
+        let cause = cause.ok_or_else(|| HealthAskError::Unreadable { line: line.to_owned() })?;
+        Ok(HealthReport::Failed(cause.to_owned()))
+    }
+}
+
+/// What the proxy listening on the health socket `name` answers. `bound` is for the whole exchange, the connect
+/// included.
+pub fn health_ask(name: &str, bound: Duration) -> Result<HealthReport, HealthAskError> {
+    sys::health_line(name, bound)?.parse()
 }
 
 /// The name of the health socket of the proxy for `policy_file`. It is made from the path alone: a symbolic link is not
@@ -53,7 +99,7 @@ pub fn socket_name(policy_file: &Path) -> Result<String, HealthNameError> {
     }
 }
 
-/// Answers each asker with a line: whether Docker answers a ping within `own_call`. Returns the error after which
+/// Answers each asker with a [`HealthReport`]: whether Docker answers a ping within `own_call`. Returns the error after which
 /// `listener` cannot go on.
 pub async fn answer<D: Docker, L: Listener>(
     listener: L,
@@ -64,13 +110,13 @@ pub async fn answer<D: Docker, L: Listener>(
     accept_each(listener, open, |mut asker| {
         let docker = Arc::clone(&docker);
         async move {
-            let line = match engine::own_call(&*docker, own_call, Method::HEAD, "/_ping".to_owned()).await {
-                Ok((head, _)) if head.status.is_success() => "ok\n".to_owned(),
-                Ok((head, _)) => format!("error: Docker answered {}\n", head.status.as_u16()),
-                Err(error) => format!("error: {}\n", with_causes(&error)),
+            let report = match engine::own_call(&*docker, own_call, Method::HEAD, "/_ping".to_owned()).await {
+                Ok((head, _)) if head.status.is_success() => HealthReport::Ok,
+                Ok((head, _)) => HealthReport::Failed(format!("Docker answered {}", head.status.as_u16())),
+                Err(error) => HealthReport::Failed(with_causes(&error)),
             };
             // Fails when the asker has gone.
-            let _ = asker.write_all(line.as_bytes()).await;
+            let _ = asker.write_all(format!("{report}\n").as_bytes()).await;
         }
     })
     .await

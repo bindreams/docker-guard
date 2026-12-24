@@ -7,4 +7,4 @@ mod platform;
 #[path = "sys/other.rs"]
 mod platform;
 
-pub use platform::{HealthListener, Stream, accept_outcome, connect, health_ask, health_listen, stop_signal};
+pub use platform::{HealthListener, Stream, accept_outcome, connect, health_line, health_listen, stop_signal};

@@ -2,7 +2,7 @@ use std::io::{self, BufRead, BufReader};
 use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{self, SocketAddr};
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
@@ -54,13 +54,17 @@ pub fn health_listen(name: &str) -> io::Result<HealthListener> {
 
 /// The line that the process listening on the abstract socket `name` writes, without its end. `bound` is for the whole
 /// exchange, the connect included.
-pub fn health_ask(name: &str, bound: Duration) -> Result<String, HealthAskError> {
+pub fn health_line(name: &str, bound: Duration) -> Result<String, HealthAskError> {
     let address = SocketAddr::from_abstract_name(name)?;
     let (sender, line) = mpsc::channel();
     // A thread, because std cannot bound a connect, which waits while the listener's queue is full. Past the bound it is
     // left behind: the command that asks is about to exit.
     thread::Builder::new().spawn(move || sender.send(read_line(&address)))?;
-    line.recv_timeout(bound).unwrap_or(Err(HealthAskError::NoAnswer))
+    match line.recv_timeout(bound) {
+        Ok(read) => read,
+        Err(RecvTimeoutError::Timeout) => Err(HealthAskError::NoAnswer),
+        Err(RecvTimeoutError::Disconnected) => unreachable!("the asking thread sends before it ends"),
+    }
 }
 
 fn read_line(address: &SocketAddr) -> Result<String, HealthAskError> {
