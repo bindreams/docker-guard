@@ -94,6 +94,7 @@ async fn reserved_characters_stay_inside_their_value() {
         r#"
 - {method: GET, path: "/containers/{id}/json", params: {id: {wildcard: "*"}}}
 - {method: POST, path: /commit, query: {comment: {wildcard: "*"}}}
+- {method: POST, path: /tag, query: {"a&b=c#d e": {wildcard: "*"}}}
 "#,
     );
     assert_eq!(
@@ -106,6 +107,11 @@ async fn reserved_characters_stay_inside_their_value() {
     assert_eq!(target, "/commit?comment=a%26signal%3DSIGKILL%23x%2By");
     let query = Query::parse(target.split_once('?').map(|(_, query)| query)).unwrap();
     assert_eq!(query.pairs(), [("comment".into(), "a&signal=SIGKILL#x+y".into())]);
+    // A name too. The `+` shows that it is written again, not copied.
+    assert_eq!(
+        outcome_alone(&policy, &post("/tag?a%26b%3Dc%23d+e=x")).await,
+        sent("/tag?a%26b%3Dc%23d%20e=x")
+    );
 }
 
 #[skuld::test]

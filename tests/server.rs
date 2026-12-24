@@ -259,26 +259,45 @@ async fn stalled_clients_do_not_block_others() {
 /// Review Focus 3.
 #[skuld::test(runtime = paused)]
 async fn stalled_client_is_cut_off() {
-    let limits = || Limits {
+    let own = Limits {
         client_head: Duration::from_secs(3),
         client_body: Duration::from_secs(5),
         ..Limits::default()
     };
-    let start = tokio::time::Instant::now();
-    let proxy = Proxy::with_limits(WRITES, FakeDocker::new([]), limits());
-    assert_eq!(read_to_end(&mut proxy.send(HALF_A_HEAD).await).await, b"");
-    assert_eq!(start.elapsed().as_secs(), 3);
+    // The bounds a caller sets, and those of a proxy that sets none.
+    for (limits, head, body) in [(own, 3, 5), (Limits::default(), 30, 30)] {
+        let start = tokio::time::Instant::now();
+        let proxy = Proxy::with_limits(WRITES, FakeDocker::new([]), limits);
+        assert_eq!(read_to_end(&mut proxy.send(HALF_A_HEAD).await).await, b"");
+        assert_eq!(start.elapsed().as_secs(), head);
 
+        let start = tokio::time::Instant::now();
+        let reply = Reply::parse(&read_to_end(&mut proxy.send(half_a_body()).await).await);
+        assert_eq!(reply.status, 408);
+        assert!(
+            reply.body.starts_with(r#"{"message":"docker proxy: "#),
+            "{}",
+            reply.body
+        );
+        assert_eq!(start.elapsed().as_secs(), body);
+        assert_eq!(proxy.docker.received(), []);
+    }
+}
+
+/// Docker has 10 s to answer a request of the proxy's own.
+#[skuld::test(runtime = paused)]
+async fn an_unanswered_lookup_is_given_up() {
+    const POLICY: &str = r#"
+listen: tcp://0.0.0.0:2375
+allow:
+  - { method: POST, path: "/containers/{id}/start", params: { id: { container: { labels: {} } } } }
+"#;
+    let (never, _dropped) = Answer::never();
+    let proxy = Proxy::start(POLICY, FakeDocker::new([(Method::GET, "/containers/x/json", never)]));
     let start = tokio::time::Instant::now();
-    let reply = Reply::parse(&read_to_end(&mut proxy.send(half_a_body()).await).await);
-    assert_eq!(reply.status, 408);
-    assert!(
-        reply.body.starts_with(r#"{"message":"docker proxy: "#),
-        "{}",
-        reply.body
-    );
-    assert_eq!(start.elapsed().as_secs(), 5);
-    assert_eq!(proxy.docker.received(), []);
+    let reply = proxy.ask("POST /containers/x/start HTTP/1.1\r\nHost: x\r\n\r\n").await;
+    assert_eq!(reply.status, 502);
+    assert_eq!(start.elapsed().as_secs(), 10);
 }
 
 // What ends the proxy ==================================================================================================
