@@ -1,7 +1,5 @@
 //! What a rule asks of one string.
 
-use regex_syntax::hir::{Hir, Look};
-
 use super::Schema;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,12 +39,19 @@ impl Eq for Pattern {}
 impl TextMatcher {
     /// `written` as a pattern that must match the whole string.
     pub(super) fn regex(written: &str) -> Result<TextMatcher, regex::Error> {
-        // Parsed alone, as `regex` parses it, so `a)|(.*` is refused.
-        let pattern = regex_syntax::parse(written).map_err(|error| regex::Error::Syntax(error.to_string()))?;
-        // Anchored as a tree: text written around the pattern could become part of it, as of a `(?x)` comment.
-        let anchored = Hir::concat(vec![Hir::look(Look::Start), pattern, Hir::look(Look::End)]);
-        let compiled = regex::RegexBuilder::new(&anchored.to_string())
-            // The pattern passed the limit above, and printing it nests it deeper.
+        // Valid on its own first: `a)|(.*` would otherwise close the group that anchors it.
+        let parsed = regex_syntax::ast::parse::Parser::new()
+            .parse_with_comments(written)
+            .map_err(|error| regex::Error::Syntax(error.to_string()))?;
+        // A `(?x)` comment that runs to the end would take in what follows it. A line break ends it, and is no part of
+        // the pattern there.
+        let comment = parsed.comments.last();
+        let end = match comment.is_some_and(|comment| comment.span.end.offset == written.len()) {
+            true => "\n",
+            false => "",
+        };
+        let compiled = regex::RegexBuilder::new(&format!("^(?:{written}{end})$"))
+            // The pattern passed the limit above, and the group nests it deeper.
             .nest_limit(u32::MAX)
             .build()?;
         Ok(TextMatcher::Regex(Pattern {

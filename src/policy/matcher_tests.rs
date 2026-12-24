@@ -19,6 +19,16 @@ fn text_matchers_cover_the_whole_string() {
     // Its comment runs to the end of the pattern, past anything written after it.
     let verbose = TextMatcher::regex("(?x)foo # c").unwrap();
     check(&verbose, &["foo"], &["foo # c", "xfoo", "foox"]);
+    let line_end = TextMatcher::regex("(?x)foo # c\n").unwrap();
+    check(&line_end, &["foo"], &["foo\n", "foox"]);
+    // `#` starts a comment only in verbose mode.
+    let hash = TextMatcher::regex("(?x: a ) # c").unwrap();
+    check(&hash, &["a # c"], &["a", "a # c\n"]);
+    // A group that may be absent stays one: `a+?` is another pattern.
+    let optional = TextMatcher::regex("v1(?:a+)?").unwrap();
+    check(&optional, &["v1", "v1a", "v1aa"], &["v1b"]);
+    let counted = TextMatcher::regex("(?:a{2})?").unwrap();
+    check(&counted, &["", "aa"], &["a", "aaa"]);
     // Near the limit of nesting, which what is compiled exceeds.
     let nested = format!("{}a{}", "(".repeat(80), "|b)*".repeat(80));
     check(&TextMatcher::regex(&nested).unwrap(), &["", "ab"], &["c"]);
