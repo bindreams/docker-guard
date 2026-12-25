@@ -454,8 +454,6 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
- "serde",
- "serde_core",
 ]
 
 [[package]]
@@ -662,19 +660,6 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "noyalib"
-version = "0.0.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e493c05128df7a83b9676b709d590e0ebc285c7ed3152bc679668e8c1e506af5"
-dependencies = [
- "indexmap",
- "memchr",
- "rustc-hash",
- "serde",
- "smallvec",
 ]
 
 [[package]]
@@ -954,12 +939,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
-name = "rustc-hash"
-version = "2.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
-
-[[package]]
 name = "rustix"
 version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1034,16 +1013,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "serde_yml"
-version = "0.0.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "909764a65f86829ccdb5eea9ab355843aa02c019a7bfd47465092953565caa05"
-dependencies = [
- "noyalib",
- "serde",
-]
-
-[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1061,9 +1030,9 @@ dependencies = [
 
 [[package]]
 name = "skuld"
-version = "0.7.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d6e90dbc19aa5327a23d73d96bcd0324f40dbab7b34dae26d738c0016314cdc"
+checksum = "fea7ac628f57f7772ac563029466512be36f9f86300c2dafdcff148cf2796105"
 dependencies = [
  "boolean_expression",
  "clap",
@@ -1077,19 +1046,19 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "serde_yml",
  "skuld-macros",
  "tempfile",
  "tokio",
  "unicode-normalization",
  "windows",
+ "yaml_serde",
 ]
 
 [[package]]
 name = "skuld-macros"
-version = "0.7.0"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a209f4a4cbd3a6769db18624c28a4f0e2511278dd2a2d87b559e74fdf9a82a3"
+checksum = "b8f71aac80430a1885e0d55776e9143755fde4dac1fa3d069b4699cef9caaec5"
 dependencies = [
  "proc-macro2",
  "quote",
